@@ -1,0 +1,12 @@
+{
+  "name": "mailroom",
+  "version": "0.1.0",
+  "description": "Self-hosted email marketing for more than one brand: lists, segments, campaigns and automations. No dependencies.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test \"test/*.test.js\""
+  }
+}

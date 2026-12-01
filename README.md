@@ -1,0 +1,108 @@
+# Mailroom
+
+Self-hosted email marketing for people who run more than one business. Lists, segments, campaigns and automations, with each brand kept fully separate: its own subscribers, look, From address and sending service.
+
+It is one Node program with no dependencies to install. The database is a single SQLite file. It runs for about $5 a month on Railway, and the sending services it uses have free plans.
+
+**Status: early (0.1).** Built to replace Klaviyo for the author's own small businesses, and still young. Expect rough edges, back up your data, and report what breaks. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+**Start here:** [Install it](docs/INSTALL.md) → [Connect a sending service](docs/SENDING.md) → go live.
+
+## What it does
+
+- **Brands.** Add as many as you like. Nothing is shared between them.
+- **Logins.** The owner invites people by a one-time link. Each person sees every brand or only the ones they are given; only the owner manages logins, site keys and deleting a brand.
+- **People.** Profiles with custom details and a full history of what each person did and received. CSV import that keeps unsubscribes and never fires welcome emails at people who are already on your list.
+- **Lists and segments.** Lists are groups people join. Segments are rules ("subscribed, on Leads, no order in 60 days") that update on their own.
+- **Automations.** Start when someone joins a list or when your site reports an event. Steps are emails, waits and yes/no splits. Runs survive restarts.
+- **Campaigns.** One-off sends to lists and segments. Nothing sends until you review the recipient count and approve.
+- **Email editor.** Blocks (heading, text, button, image) with a live preview, or paste finished HTML. Personal details such as `{{ first_name|default:"there" }}`.
+- **Consent built in.** Marketing email only goes to people who opted in. Unsubscribe link and one-click unsubscribe header on every marketing email. Hard bounces and spam reports block the address for good.
+- **Test mode.** Every brand starts in test mode: the whole system runs, but emails are written to an Outbox instead of being sent. Going live is a deliberate switch.
+- **Sign-up forms** you can link to or embed, and a small **API** for your website.
+- **Sending** through [Resend](https://resend.com) or any SMTP service (Brevo, SMTP2GO, your own mailbox). Mailroom decides what to send and when; the service delivers it. See [docs/SENDING.md](docs/SENDING.md) for free options and setup.
+
+## Run it
+
+**Try it on your computer** (Node 22.13 or newer):
+
+```
+git clone https://github.com/mlevine93/mailroom.git
+cd mailroom
+node server/index.js
+```
+
+Open http://localhost:4455, create the owner account, add a brand. Everything works in test mode: emails land in the Outbox instead of being sent.
+
+**Run it for real:** it has to be online at a public address, because the unsubscribe and tracking links inside each email point back at it. [docs/INSTALL.md](docs/INSTALL.md) walks through Railway step by step, and Docker on your own server.
+
+Run the tests with `npm test`.
+
+## Connect your website
+
+Create a key under Settings, then:
+
+```js
+// Something happened. Starts any automation tied to this event.
+await fetch("https://mail.example.com/api/v1/track", {
+  method: "POST",
+  headers: { Authorization: "Bearer YOUR_KEY", "Content-Type": "application/json" },
+  body: JSON.stringify({
+    email: "ann@example.com",
+    event: "Package Shipped",
+    props: { item: "Letter 3" },
+    dedupe_key: "shipment-1042", // the same key twice is ignored, so retries are safe
+  }),
+});
+
+// Add or update a person and put them on a list.
+await fetch("https://mail.example.com/api/v1/identify", {
+  method: "POST",
+  headers: { Authorization: "Bearer YOUR_KEY", "Content-Type": "application/json" },
+  body: JSON.stringify({
+    email: "ann@example.com", first_name: "Ann", lists: ["Newsletter"],
+    consent: true, consent_source: "website footer form",
+  }),
+});
+```
+
+`POST /api/v1/unsubscribe` with `{ "email": "…" }` records an opt-out that reached you some other way.
+
+## Moving from another tool
+
+1. Export your subscribers as CSV, including the consent column, and import them. Leave "Start automations" off.
+2. Export your suppression list (unsubscribes, bounces, complaints) and add it under Settings → Never email these.
+3. Rebuild each automation. Pasted HTML works as is, and common tag names from other tools (`{{ person.first_name }}`, `{{ event.x }}`, `{% unsubscribe %}`) are understood.
+4. Keep the brand in test mode, trigger each automation with a test person, and read the result in the Outbox.
+5. Point your site's calls at Mailroom, switch the brand to live, then turn the old tool's automations off. Do not run both live at once or people get every email twice.
+
+## How it is put together
+
+| Path | What it holds |
+|---|---|
+| `server/index.js` | HTTP server, sign-in, background worker |
+| `server/db.js` | Schema and migrations |
+| `server/audience.js` | People, lists, events, consent, suppression |
+| `server/flows.js` | Automation engine |
+| `server/campaigns.js` | Campaign audiences and scheduling |
+| `server/sender.js` | Outbox, pacing, retries, test mode |
+| `server/render.js` | Merge tags, block layout, tracking links |
+| `server/rules.js` | Rule engine for segments, triggers and splits |
+| `server/providers/` | Resend and SMTP |
+| `web/` | The interface. Plain JavaScript modules, no build step |
+
+## Things to know
+
+- Open counts are approximate everywhere. Apple Mail and some security scanners load images on their own.
+- You are responsible for only emailing people who agreed to it, and for the laws where your subscribers live (CAN-SPAM, GDPR, CASL and others). Mailroom gives you the mechanics; it is not legal advice.
+- One process, one SQLite file. That is plenty for small and mid-sized lists and it is the whole point: nothing else to run.
+
+## Help and contributing
+
+- Something broken? [Open an issue](../../issues).
+- Want to help? Read [CONTRIBUTING.md](CONTRIBUTING.md).
+- Security problem? Report it privately: [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE). Made by Mack Levine, one of several projects he is releasing as open source.

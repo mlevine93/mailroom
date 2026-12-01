@@ -1,0 +1,288 @@
+// Turns stored email content (blocks or raw HTML) into a finished message for one person.
+import { parse } from './db.js';
+
+export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+const TAG = /\{\{\s*([^{}|]+?)\s*((?:\|[^{}]*?)*)\s*\}\}/g;
+const UNSUB_URL_TAG = /\{%\s*unsubscribe_link\s*%\}/g;
+const UNSUB_TAG = /\{%\s*unsubscribe\s*(?:(['"])(.*?)\1)?\s*%\}/g;
+const IF_TAG = /\{%\s*(if|elif|else|endif)\b\s*([^%]*?)\s*%\}/g;
+
+// {% if event.kind == 'letter' %} ... {% elif event.letter_no %} ... {% else %} ... {% endif %}
+// Supports: a value on its own (true when filled in), ==, !=, not, and, or. Blocks can be nested.
+function condition(source, ctx) {
+  const quoted = [];
+  const expr = String(source).replace(/'[^']*'|"[^"]*"/g, (m) => { quoted.push(m.slice(1, -1)); return `\u0000${quoted.length - 1}\u0000`; });
+  const value = (t) => {
+    const s = t.trim();
+    const q = /^\u0000(\d+)\u0000$/.exec(s);
+    if (q) return quoted[Number(q[1])];
+    if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+    if (s === 'true' || s === 'True') return true;
+    if (s === 'false' || s === 'False' || s === 'None') return false;
+    return lookup(ctx, s);
+  };
+  const truthy = (v) => !(v == null || v === '' || v === false || v === 0);
+  const one = (t) => {
+    let s = t.trim(); let neg = false;
+    while (/^not\s+/.test(s)) { neg = !neg; s = s.replace(/^not\s+/, ''); }
+    const m = /^(.*?)\s*(==|!=)\s*(.*)$/.exec(s);
+    const r = m ? (String(value(m[1]) ?? '') === String(value(m[3]) ?? '')) === (m[2] === '==') : truthy(value(s));
+    return neg ? !r : r;
+  };
+  return expr.split(/\s+or\s+/).some((part) => part.split(/\s+and\s+/).every(one));
+}
+
+export function applyConditionals(str, ctx) {
+  const src = String(str ?? '');
+  if (!src.includes('{%')) return src;
+  const root = { parts: [] };
+  const stack = [{ node: root, branch: root }];
+  let last = 0;
+  IF_TAG.lastIndex = 0;
+  for (let m; (m = IF_TAG.exec(src));) {
+    const top = stack[stack.length - 1];
+    top.branch.parts.push(src.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (m[1] === 'if') {
+      const node = { branches: [{ cond: m[2], parts: [] }] };
+      top.branch.parts.push(node);
+      stack.push({ node, branch: node.branches[0] });
+    } else {
+      if (stack.length < 2) return src; // a stray elif/else/endif: leave the text exactly as written
+      if (m[1] === 'endif') stack.pop();
+      else { const b = { cond: m[1] === 'else' ? null : m[2], parts: [] }; top.node.branches.push(b); top.branch = b; }
+    }
+  }
+  if (stack.length !== 1) return src; // an {% if %} that never closes: leave it alone
+  root.parts.push(src.slice(last));
+  const out = (parts) => parts.map((p) => {
+    if (typeof p === 'string') return p;
+    const hit = p.branches.find((b) => b.cond === null || condition(b.cond, ctx));
+    return hit ? out(hit.parts) : '';
+  }).join('');
+  return out(root.parts);
+}
+
+function lookup(ctx, path) {
+  // Accept the tag names people bring from other tools: person.first_name, organization.name.
+  let p = String(path).trim().replace(/^person\./, '').replace(/^organization\./, 'brand.');
+  let v = ctx;
+  for (const k of p.split('.')) {
+    if (v == null || typeof v !== 'object' || !Object.hasOwn(v, k)) { v = undefined; break; }
+    v = v[k];
+  }
+  if (v === undefined && ctx.props && Object.hasOwn(ctx.props, p)) v = ctx.props[p];
+  return v;
+}
+
+function applyFilters(value, filters) {
+  let v = value;
+  for (const raw of String(filters || '').split('|').map((f) => f.trim()).filter(Boolean)) {
+    const m = /^(\w+)\s*(?::\s*(?:(['"])(.*)\2|(\S+)))?$/.exec(raw);
+    if (!m) continue;
+    const arg = m[3] ?? m[4] ?? '';
+    const empty = v == null || v === '';
+    switch (m[1]) {
+      case 'default': if (empty) v = arg; break;
+      case 'upper': if (!empty) v = String(v).toUpperCase(); break;
+      case 'lower': if (!empty) v = String(v).toLowerCase(); break;
+      case 'title': if (!empty) v = String(v).replace(/\b\p{L}/gu, (c) => c.toUpperCase()); break;
+      case 'first_word': if (!empty) v = String(v).trim().split(/\s+/)[0]; break;
+      default: break;
+    }
+  }
+  return v;
+}
+
+// Replace merge tags. With escape on, values are HTML-escaped (the template itself is trusted, the data is not).
+export function renderTags(str, ctx, { escape = true } = {}) {
+  const out = (v) => (escape ? esc(v) : String(v ?? ''));
+  return applyConditionals(str, ctx)
+    .replace(UNSUB_URL_TAG, () => out(ctx.unsubscribe_url || '#'))
+    .replace(UNSUB_TAG, (_, _q, label) =>
+      escape ? `<a href="${esc(ctx.unsubscribe_url || '#')}">${esc(label || 'Unsubscribe')}</a>` : String(ctx.unsubscribe_url || ''))
+    .replace(TAG, (_, path, filters) => {
+      const v = applyFilters(lookup(ctx, path), filters);
+      return v == null || typeof v === 'object' ? '' : out(v);
+    });
+}
+
+const safeUrl = (u) => {
+  const s = String(u || '').trim();
+  return /^(https?:\/\/|mailto:|tel:|\{\{|#|\u0000)/i.test(s) ? s : s ? 'https://' + s.replace(/^\/+/, '') : '#';
+};
+
+// Small, safe subset of markdown for text blocks: **bold**, *italic*, [label](url), blank line = new paragraph.
+export function markdown(text, linkColor) {
+  const tags = [];
+  let s = String(text ?? '').replace(/\{\{[^{}]*\}\}|\{%[^{}]*%\}/g, (m) => { tags.push(m); return `\u0000${tags.length - 1}\u0000`; });
+  s = esc(s)
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => `<a href="${safeUrl(url.replace(/&amp;/g, '&')).replace(/&/g, '&amp;')}" style="color:${linkColor};text-decoration:underline;">${label}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  s = s.split(/\n{2,}/).map((p) => `<p style="margin:0 0 16px;">${p.replace(/\n/g, '<br>')}</p>`).join('');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => tags[+i]);
+}
+
+export const DEFAULT_THEME = {
+  bg: '#f4f2ee', card: '#ffffff', text: '#22252a', muted: '#6b7280', primary: '#1f6feb', button_text: '#ffffff',
+  font: 'Helvetica, Arial, sans-serif', heading_font: '', radius: 10, logo_width: 140, header_align: 'center',
+};
+const hex = (v, d) => (/^#[0-9a-f]{3,8}$/i.test(String(v || '')) ? v : d);
+const FONT_OK = /^[\w\s,'"-]{1,120}$/;
+
+export function themeOf(brand) {
+  const t = { ...DEFAULT_THEME, ...(typeof brand.theme === 'string' ? parse(brand.theme, {}) : brand.theme || {}) };
+  for (const k of ['bg', 'card', 'text', 'muted', 'primary', 'button_text']) t[k] = hex(t[k], DEFAULT_THEME[k]);
+  t.font = FONT_OK.test(t.font || '') ? t.font : DEFAULT_THEME.font;
+  t.heading_font = FONT_OK.test(t.heading_font || '') ? t.heading_font : t.font;
+  t.radius = Math.max(0, Math.min(32, Number(t.radius) || 0));
+  t.logo_width = Math.max(40, Math.min(400, Number(t.logo_width) || 140));
+  t.header_align = ['left', 'center'].includes(t.header_align) ? t.header_align : 'center';
+  return t;
+}
+
+const align = (a) => (['left', 'center', 'right'].includes(a) ? a : 'left');
+
+function blockHtml(b, t) {
+  switch (b?.type) {
+    case 'heading': {
+      const size = { h1: 28, h2: 22, h3: 18 }[b.size] || 24;
+      return `<h2 style="margin:0 0 14px;font-family:${t.heading_font};font-size:${size}px;line-height:1.25;color:${t.text};text-align:${align(b.align)};">${markdown(b.text, t.primary).replace(/^<p[^>]*>|<\/p>$/g, '').replace(/<\/p><p[^>]*>/g, '<br>')}</h2>`;
+    }
+    case 'text':
+      return `<div style="text-align:${align(b.align)};">${markdown(b.text, t.primary)}</div>`;
+    case 'button':
+      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${align(b.align || 'center')}" style="margin:8px ${b.align === 'left' ? '0' : 'auto'} 22px;"><tr><td style="background:${t.primary};border-radius:${Math.min(t.radius, 24)}px;"><a href="${esc(safeUrl(b.url))}" style="display:inline-block;padding:13px 26px;font-family:${t.font};font-size:16px;font-weight:bold;color:${t.button_text};text-decoration:none;">${esc(b.label || 'Open')}</a></td></tr></table>`;
+    case 'image': {
+      if (!b.src) return '';
+      const w = Math.max(40, Math.min(536, Number(b.width) || 536));
+      const img = `<img src="${esc(safeUrl(b.src))}" alt="${esc(b.alt || '')}" width="${w}" style="display:block;max-width:100%;height:auto;border:0;margin:0 auto;border-radius:${Math.min(t.radius, 12)}px;">`;
+      return `<div style="margin:4px 0 20px;text-align:center;">${b.href ? `<a href="${esc(safeUrl(b.href))}">${img}</a>` : img}</div>`;
+    }
+    case 'divider':
+      return `<div style="border-top:1px solid #e5e7eb;margin:10px 0 24px;font-size:0;line-height:0;">&nbsp;</div>`;
+    case 'spacer':
+      return `<div style="height:${Math.max(4, Math.min(120, Number(b.size) || 24))}px;font-size:0;line-height:0;">&nbsp;</div>`;
+    case 'html':
+      return String(b.html || '');
+    default:
+      return '';
+  }
+}
+
+function blockText(b) {
+  const plain = (s) => String(s || '').replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)').replace(/\*\*?([^*]+)\*\*?/g, '$1');
+  switch (b?.type) {
+    case 'heading': return plain(b.text).toUpperCase();
+    case 'text': return plain(b.text);
+    case 'button': return `${b.label || 'Open'}: ${b.url || ''}`;
+    case 'divider': return '----------';
+    case 'html': return stripHtml(b.html);
+    default: return '';
+  }
+}
+
+export const stripHtml = (html) => String(html || '')
+  .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '')
+  .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)')
+  .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|h\d|tr|li)>/gi, '\n\n')
+  .replace(/<[^>]+>/g, '')
+  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+  .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+
+function footerHtml(brand, t, marketing) {
+  const lines = [`<strong>${esc(brand.name)}</strong>`];
+  if (brand.postal_address) lines.push(esc(brand.postal_address));
+  if (marketing) lines.push(`You are getting this because you signed up with ${esc(brand.name)}. <a href="{{ unsubscribe_url }}" style="color:${t.muted};text-decoration:underline;">Unsubscribe</a>`);
+  return `<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;"><tr><td style="padding:18px 32px 8px;font-family:${t.font};font-size:12px;line-height:1.6;color:${t.muted};text-align:center;">${lines.join('<br>')}</td></tr></table>`;
+}
+
+// content = { subject, preheader, mode, blocks, html }
+export function buildEmail(brand, content, ctx, { marketing = true } = {}) {
+  const t = themeOf(brand);
+  const blocks = Array.isArray(content.blocks) ? content.blocks : parse(content.blocks, []);
+  const subject = renderTags(content.subject, ctx, { escape: false }).replace(/[\r\n]+/g, ' ').trim();
+  const preheader = renderTags(content.preheader, ctx, { escape: false });
+  let html;
+  let text;
+  if (content.mode === 'html') {
+    html = String(content.html || '');
+    // A marketing email always carries a working unsubscribe link, even if the pasted HTML forgot one.
+    // Notes for the author never reach the inbox, and tags inside them must not count as a real unsubscribe link.
+    // Outlook's conditional markers (<!--[if mso]> ... <![endif]--> and <!--<![endif]-->) are kept.
+    html = html.replace(/<!--(?!\[if|<!\[|>)[\s\S]*?-->/g, '');
+    // Settle if/else first, so an unsubscribe link sitting in a branch that is not shown does not count.
+    html = applyConditionals(html, ctx);
+    if (marketing && !/\{\{\s*unsubscribe_url\s*\}\}|\{%\s*unsubscribe/i.test(html)) {
+      const f = footerHtml(brand, t, true);
+      html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `<center>${f}</center></body>`) : html + `<center>${f}</center>`;
+    }
+    html = renderTags(html, ctx);
+    // Preview text: the hidden first line that inboxes show after the subject. Added after the merge, so it is filled in exactly once.
+    if (preheader) {
+      const pre = `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${esc(preheader)}</div>`;
+      html = /<body[^>]*>/i.test(html) ? html.replace(/<body[^>]*>/i, (m) => m + pre) : pre + html;
+    }
+    // The postal address must be on every marketing email, whatever the pasted HTML contains.
+    if (marketing && brand.postal_address && !html.includes(esc(brand.postal_address))) {
+      const a = `<center><p style="font-family:${t.font};font-size:12px;color:${t.muted};">${esc(brand.name)} · ${esc(brand.postal_address)}</p></center>`;
+      html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, () => a + '</body>') : html + a;
+    }
+    text = stripHtml(html);
+  } else {
+    const logo = brand.logo_url
+      ? `<tr><td style="padding:28px 32px 4px;text-align:${t.header_align};"><img src="${esc(safeUrl(brand.logo_url))}" alt="${esc(brand.name)}" width="${t.logo_width}" style="display:inline-block;max-width:100%;height:auto;border:0;"></td></tr>`
+      : '';
+    const body = blocks.map((b) => blockHtml(b, t)).join('\n');
+    html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(subject)}</title></head>
+<body style="margin:0;padding:0;background:${t.bg};">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${esc(preheader)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${t.bg};"><tr><td align="center" style="padding:24px 12px 32px;">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:${t.card};border-radius:${t.radius}px;">
+${logo}<tr><td style="padding:28px 32px 14px;font-family:${t.font};font-size:16px;line-height:1.6;color:${t.text};">
+${body}
+</td></tr></table>
+${footerHtml(brand, t, marketing)}
+</td></tr></table>
+</body></html>`;
+    html = renderTags(html, ctx);
+    const foot = [brand.name, brand.postal_address, marketing ? `Unsubscribe: ${ctx.unsubscribe_url || ''}` : ''].filter(Boolean).join('\n');
+    text = renderTags(blocks.map(blockText).filter(Boolean).join('\n\n'), ctx, { escape: false }) + '\n\n--\n' + foot;
+  }
+  // Merged-in values must never turn a link into a script.
+  html = html.replace(/\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript)\s*:[^"']*/gi, '$1=$2#').replace(/\bhref\s*=\s*(["'])\s*data\s*:[^"']*/gi, 'href=$1#')
+    .replace(/\b(href|src)\s*=\s*(?:javascript|vbscript)\s*:[^\s>]*/gi, '$1="#"').replace(/\bhref\s*=\s*data\s*:[^\s>]*/gi, 'href="#"');
+  return { subject, html, text };
+}
+
+// Rewrite links for click tracking and add the open pixel. The signature stops the redirect being abused for other URLs.
+export function applyTracking(html, { base, token, sign, opens, clicks }) {
+  let out = html;
+  if (clicks) {
+    out = out.replace(/(<a\b[^>]*?\shref=")(https?:\/\/[^"]+)(")/gi, (m, a, url, z) => {
+      const real = url.replace(/&amp;/g, '&');
+      if (real.startsWith(base + '/u/') || real.startsWith(base + '/t/')) return m;
+      const u = Buffer.from(real).toString('base64url');
+      return `${a}${base}/t/c/${token}?u=${u}&amp;s=${sign(token + '|' + real)}${z}`;
+    });
+  }
+  if (opens) {
+    const pixel = `<img src="${base}/t/o/${token}.gif" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px;">`;
+    out = /<\/body>/i.test(out) ? out.replace(/<\/body>/i, pixel + '</body>') : out + pixel;
+  }
+  return out;
+}
+
+export function contextFor(brand, profile, extra = {}) {
+  const props = typeof profile.props === 'string' ? parse(profile.props, {}) : profile.props || {};
+  return {
+    email: profile.email, first_name: profile.first_name || '', last_name: profile.last_name || '',
+    full_name: [profile.first_name, profile.last_name].filter(Boolean).join(' '),
+    props, event: extra.event || {},
+    brand: { name: brand.name, website: brand.website, address: brand.postal_address, full_address: brand.postal_address, from_name: brand.from_name },
+    unsubscribe_url: extra.unsubscribe_url || '#',
+    today: new Date(extra.now || Date.now()).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+  };
+}

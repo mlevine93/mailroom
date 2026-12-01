@@ -1,0 +1,156 @@
+// Automations. A flow is a trigger plus a tree of steps: email, delay, split (yes / no branches).
+// A run is one person's trip through one flow. Runs are advanced by the worker tick, so a restart loses nothing.
+import { parse } from './db.js';
+import { evaluate, cleanRules } from './rules.js';
+import { enqueue, hasExited } from './sender.js';
+import { rand } from './crypto.js';
+
+const UNIT = { minutes: 60e3, hours: 3600e3, days: 86400e3, weeks: 604800e3 };
+
+// Locate a step anywhere in the tree and work out what comes after it.
+export function findStep(steps, id, parentNext = null) {
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    const next = i + 1 < steps.length ? steps[i + 1].id : parentNext;
+    if (s.id === id) return { step: s, next };
+    if (s.type === 'split') {
+      const r = findStep(s.yes || [], id, next) || findStep(s.no || [], id, next);
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+export function walkSteps(steps, fn) {
+  for (const s of steps || []) {
+    fn(s);
+    if (s.type === 'split') { walkSteps(s.yes, fn); walkSteps(s.no, fn); }
+  }
+}
+
+// Normalise whatever the editor sends so the engine never meets a malformed step.
+export function cleanSteps(steps, depth = 0, seen = new Set()) {
+  if (!Array.isArray(steps) || depth > 4) return [];
+  return steps.slice(0, 40).map((s) => {
+    let id = typeof s?.id === 'string' && /^[\w-]{4,40}$/.test(s.id) && !seen.has(s.id) ? s.id : 's_' + rand(6);
+    seen.add(id);
+    if (s?.type === 'delay') {
+      return { id, type: 'delay', amount: Math.max(0, Math.min(10000, Number(s.amount) || 0)), unit: UNIT[s.unit] ? s.unit : 'days' };
+    }
+    if (s?.type === 'split') {
+      return { id, type: 'split', label: String(s.label || '').slice(0, 120), rules: cleanRules(s.rules), yes: cleanSteps(s.yes, depth + 1, seen), no: cleanSteps(s.no, depth + 1, seen) };
+    }
+    return {
+      id, type: 'email', name: String(s?.name || '').slice(0, 120), from_name: String(s?.from_name || '').replace(/["\r\n<>]/g, '').trim().slice(0, 120),
+      subject: String(s?.subject || '').slice(0, 300), preheader: String(s?.preheader || '').slice(0, 300),
+      mode: s?.mode === 'html' ? 'html' : 'blocks', blocks: Array.isArray(s?.blocks) ? s.blocks.slice(0, 80) : [], html: String(s?.html || '').slice(0, 400000),
+    };
+  });
+}
+
+export function cleanTrigger(t) {
+  if (t?.type === 'list_join') return { type: 'list_join', list_id: Number(t.list_id) || 0 };
+  if (t?.type === 'event') return { type: 'event', event: String(t.event || '').trim().slice(0, 120), filter: cleanRules(t.filter) };
+  return {};
+}
+
+// Called whenever a person joins a list or does something. Starts a run in each live flow that matches.
+export function triggerFlows(app, brandId, profileId, trig) {
+  const flows = app.db.all(`SELECT * FROM flows WHERE brand_id = ? AND status = 'live'`, brandId);
+  if (!flows.length) return 0;
+  const profile = app.db.get('SELECT * FROM profiles WHERE id = ? AND brand_id = ?', profileId, brandId);
+  if (!profile) return 0;
+  let started = 0;
+  for (const f of flows) {
+    const t = parse(f.trigger_def, {});
+    if (t.type !== trig.type) continue;
+    if (t.type === 'event' && t.event !== trig.name) continue;
+    if (t.type === 'list_join' && Number(t.list_id) !== Number(trig.list_id)) continue;
+    const ctx = { event: trig.props || {} };
+    if (t.filter && !evaluate(app, profile, t.filter, ctx)) continue;
+    // Marketing automations only take in people who can receive marketing, so a "once" run is never used up on someone it cannot email.
+    if (f.kind === 'marketing' && profile.status !== 'subscribed') continue;
+    // once: one trip ever. one_at_a_time: again only after the last trip ended. always: every trigger gets its own trip.
+    if (f.reentry === 'once' && app.db.get('SELECT 1 AS x FROM flow_runs WHERE flow_id = ? AND profile_id = ?', f.id, profileId)) continue;
+    if (f.reentry !== 'always' && app.db.get(`SELECT 1 AS x FROM flow_runs WHERE flow_id = ? AND profile_id = ? AND status = 'active'`, f.id, profileId)) continue;
+    const steps = parse(f.steps, []);
+    if (!steps.length) continue;
+    const now = app.now();
+    // Remember the newest event at the start, so "stop when they do X" only counts things that happen afterwards.
+    ctx._eid = app.db.get('SELECT COALESCE(MAX(id), 0) AS id FROM events').id;
+    app.db.run(
+      `INSERT INTO flow_runs(flow_id, brand_id, profile_id, status, step_id, next_at, context, started_at) VALUES(?,?,?,'active',?,?,?,?)`,
+      f.id, brandId, profileId, steps[0].id, now, JSON.stringify(ctx), now);
+    started++;
+  }
+  return started;
+}
+
+function advance(app, run) {
+  const { db } = app;
+  const now = app.now();
+  const flow = db.get('SELECT * FROM flows WHERE id = ?', run.flow_id);
+  const profile = db.get('SELECT * FROM profiles WHERE id = ?', run.profile_id);
+  const finish = (status, reason = '') =>
+    db.run('UPDATE flow_runs SET status = ?, exit_reason = ?, finished_at = ?, step_id = NULL, next_at = NULL WHERE id = ?', status, reason, now, run.id);
+  if (!flow || !profile) return finish('exited', 'flow or person no longer exists');
+  const steps = parse(flow.steps, []);
+  const ctx = parse(run.context, {});
+  let stepId = run.step_id;
+  for (let guard = 0; guard < 200; guard++) {
+    if (!stepId) return finish('done');
+    if (flow.exit_event && hasExited(app, flow, run)) {
+      return finish('exited', `did "${flow.exit_event}"`);
+    }
+    if (flow.kind === 'marketing' && ['unsubscribed', 'bounced', 'complained'].includes(profile.status)) return finish('exited', profile.status);
+    const found = findStep(steps, stepId);
+    if (!found) return finish('exited', 'step was removed from the flow');
+    const { step, next } = found;
+    if (step.type === 'delay') {
+      if (!next) return finish('done');
+      const ms = Math.max(0, Number(step.amount) || 0) * (UNIT[step.unit] || UNIT.days);
+      db.run('UPDATE flow_runs SET step_id = ?, next_at = ? WHERE id = ?', next, now + ms, run.id);
+      return;
+    }
+    if (step.type === 'email') {
+      enqueue(app, { brand_id: flow.brand_id, profile_id: profile.id, kind: 'flow', flow_id: flow.id, step_id: step.id, run_id: run.id, to_email: profile.email });
+      stepId = next;
+    } else if (step.type === 'split') {
+      const branch = evaluate(app, profile, step.rules, ctx) ? step.yes : step.no;
+      stepId = branch?.length ? branch[0].id : next;
+    } else {
+      stepId = next;
+    }
+  }
+  return finish('exited', 'flow is too long or loops');
+}
+
+// Move every due run forward. Runs in paused or draft flows simply wait; they resume when the flow goes live again.
+export function tickFlows(app, limit = 300) {
+  const runs = app.db.all(
+    `SELECT r.* FROM flow_runs r JOIN flows f ON f.id = r.flow_id
+      WHERE r.status = 'active' AND r.next_at <= ? AND f.status = 'live' ORDER BY r.next_at LIMIT ?`, app.now(), limit);
+  for (const run of runs) {
+    try {
+      app.db.tx(() => advance(app, run));
+    } catch (e) {
+      app.log('flow run failed', run.id, e.message);
+      app.db.run('UPDATE flow_runs SET next_at = ? WHERE id = ?', app.now() + 5 * 60e3, run.id);
+    }
+  }
+  return runs.length;
+}
+
+// Per-step counts for the flow editor.
+export function flowStats(app, flow) {
+  const rows = app.db.all(
+    `SELECT step_id,
+            SUM(status IN ('sent','dry')) AS sent, SUM(status = 'dry') AS dry, SUM(status = 'queued') AS queued,
+            SUM(status = 'skipped') AS skipped, SUM(status = 'failed') AS failed,
+            SUM(opened_at IS NOT NULL) AS opened, SUM(clicked_at IS NOT NULL) AS clicked
+       FROM messages WHERE flow_id = ? GROUP BY step_id`, flow.id);
+  const waiting = app.db.all(`SELECT step_id, COUNT(*) AS n FROM flow_runs WHERE flow_id = ? AND status = 'active' GROUP BY step_id`, flow.id);
+  const runs = app.db.get(
+    `SELECT COUNT(*) AS total, SUM(status = 'active') AS active, SUM(status = 'done') AS done, SUM(status = 'exited') AS exited FROM flow_runs WHERE flow_id = ?`, flow.id);
+  return { steps: Object.fromEntries(rows.map((r) => [r.step_id, r])), waiting: Object.fromEntries(waiting.map((w) => [w.step_id, w.n])), runs };
+}

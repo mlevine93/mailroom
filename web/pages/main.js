@@ -1,0 +1,148 @@
+import { h, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, empty, pagehead, pager, num, pct, when, ago, link, copy, icon } from '../ui.js';
+import { avatar, newBrandDialog, rerender } from '../app.js';
+
+const stat = (value, label, sub) => h('div', { class: 'card stat' }, h('b', {}, value), h('span', {}, label), sub ? h('small', { class: 'muted' }, sub) : null);
+
+export async function homePage() {
+  const d = await api('GET', B('/dashboard'));
+  const b = state.brand;
+  const m = d.messages;
+  const out = (m.sent || 0) + (m.dry || 0);
+  const todo = d.checklist.filter((c) => !c.done);
+  const days = [];
+  const byDay = Object.fromEntries(d.daily.map((x) => [x.day, x]));
+  for (let i = 29; i >= 0; i--) days.push(byDay[d.today - i] || { sent: 0, dry: 0 });
+  const max = Math.max(1, ...days.map((x) => (x.sent || 0) + (x.dry || 0)));
+  return h('div', { class: 'stack' },
+    pagehead(b.name, 'The last 30 days.',
+      h('a', { class: 'btn', href: link('campaigns') }, icon('send'), 'New campaign'), h('a', { class: 'btn primary', href: link('flows') }, icon('flow'), 'Automations')),
+    todo.length ? h('div', { class: 'card' }, h('h2', {}, `Getting ${b.name} ready`),
+      h('ul', { class: 'plain checklist' }, d.checklist.map((c) => h('li', {}, h('span', { class: 'dot' + (c.done ? ' done' : '') }, c.done ? '✓' : ''),
+        h('span', { class: 'grow', style: c.done ? { color: 'var(--ink-3)', textDecoration: 'line-through' } : null }, c.label),
+        c.done ? null : h('a', { class: 'btn small', href: link(c.to) }, 'Do this'))))) : null,
+    h('div', { class: 'grid cols-4' },
+      stat(num(m.sent), 'Emails sent', m.dry ? `plus ${num(m.dry)} written in test mode` : null),
+      stat(pct(m.opened, m.sent), 'Opened', `${num(m.opened)} people`),
+      stat(pct(m.clicked, m.sent), 'Clicked', `${num(m.clicked)} people`),
+      stat(num(d.people.subscribed), 'Subscribers', `${num(d.people.total)} people in total, ${num(d.people.fresh)} new`)),
+    h('div', { class: 'grid cols-2' },
+      h('div', { class: 'card' }, h('h2', {}, 'Emails per day'),
+        out ? h('div', { class: 'bars', role: 'img', 'aria-label': `${num(out)} emails over the last 30 days` }, days.map((x) => {
+          const n = (x.sent || 0) + (x.dry || 0);
+          return h('div', { class: n ? (x.sent ? '' : 'dry') : 'zero', style: { height: Math.max(2, (100 * n) / max) + '%' }, title: `${n} emails` });
+        })) : h('p', { class: 'muted' }, 'Nothing has gone out yet.'),
+        h('div', { class: 'row', style: { marginTop: '12px', fontSize: '13px' } },
+          h('span', { class: 'muted' }, `${num(d.counts.live_flows)} automation${d.counts.live_flows === 1 ? '' : 's'} on · ${num(d.counts.active_runs)} people part-way through · ${num(m.queued)} waiting to send`),
+          m.failed ? h('a', { href: link('outbox'), class: 'pill bad' }, `${num(m.failed)} failed`) : null,
+          d.unsubscribed ? h('span', { class: 'pill warn' }, `${num(d.unsubscribed)} unsubscribed`) : null)),
+      h('div', { class: 'card' }, h('h2', {}, 'Latest activity'),
+        d.recent.length ? h('ul', { class: 'plain timeline' }, d.recent.map((e) => h('li', {}, h('span', { class: 'ic' }, '•'),
+          h('span', {}, h('a', { href: link('people/' + e.profile_id) }, e.email), ' ', e.name, e.value != null ? ` ($${Number(e.value).toFixed(2)})` : ''), h('time', {}, ago(e.ts)))))
+          : h('p', { class: 'muted' }, 'When people sign up, open emails or buy, it shows here.'))));
+}
+
+function importBrandButton() {
+  const file = h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onchange: act(async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    let data;
+    try { data = JSON.parse(await f.text()); } catch { throw new Error('That file is not a Mailroom brand file.'); }
+    const r = await api('POST', '/api/admin/brands/import', data);
+    toast(`Imported: ${r.lists} lists, ${r.flows} automations (switched off).`);
+    const { loadBrands } = await import('../app.js');
+    await loadBrands();
+    location.hash = `#/b/${r.id}/flows`;
+  }) });
+  return h('span', {}, file, h('button', { class: 'btn', onclick: () => file.click() }, 'Import a brand'));
+}
+
+export async function brandsPage() {
+  const brands = state.brands;
+  if (!brands.length) {
+    return h('div', { class: 'stack' }, pagehead('Welcome to Mailroom', 'Start by adding the first business you send email for.'),
+      h('div', { class: 'card' }, empty('No brands yet', 'A brand is one business: its own subscribers, emails, colors and From address.', h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { class: 'btn primary', onclick: newBrandDialog }, icon('plus'), 'Add your first brand'), importBrandButton()))));
+  }
+  return h('div', { class: 'stack' },
+    pagehead('All brands', 'Each one keeps its own people, emails and sending address.', importBrandButton(), h('button', { class: 'btn primary', onclick: newBrandDialog }, icon('plus'), 'Add a brand')),
+    h('div', { class: 'grid brandgrid' }, brands.map((b) => h('a', { class: 'card brandcard', href: `#/b/${b.id}/home` },
+      h('div', { class: 'row' }, avatar(b), h('div', { class: 'grow' }, h('h2', {}, b.name), h('small', {}, b.from_email || 'No From address yet')), pill(b.live ? 'live' : 'dry', b.live ? 'Live' : 'Test mode')),
+      h('div', { class: 'grid cols-3' },
+        h('div', { class: 'stat' }, h('b', { style: { fontSize: '20px' } }, num(b.stats.subscribed)), h('span', {}, 'subscribers')),
+        h('div', { class: 'stat' }, h('b', { style: { fontSize: '20px' } }, num(b.stats.sent + b.stats.dry)), h('span', {}, 'emails, 30 days')),
+        h('div', { class: 'stat' }, h('b', { style: { fontSize: '20px' } }, num(b.stats.live_flows)), h('span', {}, 'automations on'))),
+      b.stats.failed ? h('div', { class: 'note bad' }, `${num(b.stats.failed)} email${b.stats.failed === 1 ? '' : 's'} failed in the last 30 days.`) : null))));
+}
+
+export function showMessage(id) {
+  return act(async () => {
+    const d = await api('GET', B('/messages/' + id));
+    const m = d.message;
+    const frame = h('iframe', { sandbox: '', title: 'Email', srcdoc: m.html || '<p style="font-family:sans-serif;color:#666;padding:20px">This email has not been written out yet. It is built at the moment it sends.</p>', style: { width: '100%', height: '520px', border: '1px solid var(--line)', borderRadius: '10px' } });
+    const box = modal({
+      title: m.subject || '(not built yet)', size: 'wide',
+      body: h('div', { class: 'stack' },
+        h('dl', { class: 'kv' }, h('dt', {}, 'To'), h('dd', {}, m.to_email), h('dt', {}, 'Status'), h('dd', {}, pill(m.status), m.reason ? ' ' + m.reason : ''),
+          h('dt', {}, m.status === 'queued' ? 'Sends' : 'When'), h('dd', {}, when(m.status === 'queued' ? m.send_after : m.sent_at || m.created_at)),
+          h('dt', {}, 'Opened'), h('dd', {}, m.opened_at ? `${when(m.opened_at)} (${m.opens}×)` : 'Not yet'), h('dt', {}, 'Clicked'), h('dd', {}, m.clicked_at ? `${when(m.clicked_at)} (${m.clicks}×)` : 'Not yet')),
+        d.events.filter((e) => e.type === 'click').length ? h('div', { class: 'note' }, 'Clicked: ', [...new Set(d.events.filter((e) => e.type === 'click').map((e) => e.url))].slice(0, 5).join(', ')) : null,
+        frame),
+      actions: [m.status === 'queued' ? h('button', { class: 'btn danger', onclick: act(async () => { await api('POST', B(`/messages/${id}/cancel`), {}); box.close(); toast('Cancelled.'); rerender(); }) }, 'Cancel this email') : null,
+        h('button', { class: 'btn', onclick: () => box.close() }, 'Close')],
+    });
+  })();
+}
+
+export async function outboxPage() {
+  const q = { status: '', kind: '', page: 1 };
+  const table = h('div', { class: 'card flush' });
+  async function load() {
+    const d = await api('GET', B(`/messages?status=${q.status}&kind=${q.kind}&page=${q.page}`));
+    table.replaceChildren(d.rows.length ? h('table', {},
+      h('thead', {}, h('tr', {}, ['To', 'Subject', 'From', 'Status', 'When'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, d.rows.map((m) => h('tr', { class: 'click', tabindex: '0', onclick: () => showMessage(m.id), onkeydown: (e) => { if (e.key === 'Enter') showMessage(m.id); } },
+        h('td', {}, m.to_email), h('td', {}, m.subject || h('span', { class: 'muted' }, 'Built when it sends')),
+        h('td', {}, m.kind === 'campaign' ? `Campaign: ${m.campaign_name || 'deleted'}` : m.kind === 'flow' ? `Automation: ${m.flow_name || 'deleted'}` : 'Test'),
+        h('td', {}, pill(m.status), m.status === 'failed' || m.status === 'skipped' ? h('small', { style: { display: 'block' } }, m.reason) : null),
+        h('td', {}, m.status === 'queued' ? `sends ${ago(m.send_after)}` : ago(m.sent_at || m.created_at)))))) : empty('Nothing here yet', 'Every email, sent or held in test mode, is listed here with the exact content.'),
+    d.rows.length ? pager(d, (p) => { q.page = p; load(); }) : null);
+  }
+  await load();
+  const filter = (key, options) => select(options, q[key], (v) => { q[key] = v; q.page = 1; load().catch((e) => toast(e.message, true)); }, { class: 'inline', 'aria-label': key });
+  return h('div', { class: 'stack' },
+    pagehead('Outbox', 'Every email this brand has sent, is about to send, or wrote out in test mode.',
+      filter('status', [['', 'Any status'], ['sent', 'Sent'], ['dry', 'Test mode'], ['queued', 'Waiting'], ['failed', 'Failed'], ['skipped', 'Skipped']]),
+      filter('kind', [['', 'Any source'], ['campaign', 'Campaigns'], ['flow', 'Automations'], ['test', 'Tests']])),
+    table);
+}
+
+export async function formsPage() {
+  const [{ forms }, { lists }] = await Promise.all([api('GET', B('/forms')), api('GET', B('/lists'))]);
+  const edit = (f) => {
+    const v = f ? { name: f.name, list_id: f.list_id, config: { ...f.config } } : { name: 'Sign-up form', list_id: lists[0]?.id, config: { headline: `Get email from ${state.brand.name}`, text: '', button: 'Sign up', success: 'You are on the list.', ask_name: false, consent_text: '' } };
+    const c = v.config;
+    const m = modal({
+      title: f ? 'Edit form' : 'New sign-up form',
+      body: h('div', { class: 'stack' },
+        h('div', { class: 'grid cols-2' }, field('Name (only you see this)', input(v.name, (x) => { v.name = x; })), field('Adds people to', select(lists.map((l) => [l.id, l.name]), v.list_id, (x) => { v.list_id = Number(x); }))),
+        field('Headline', input(c.headline, (x) => { c.headline = x; })), field('Text under the headline', textarea(c.text, (x) => { c.text = x; }, { rows: 2 })),
+        h('div', { class: 'grid cols-2' }, field('Button', input(c.button, (x) => { c.button = x; })), field('After they sign up', input(c.success, (x) => { c.success = x; }))),
+        field('Small print', input(c.consent_text, (x) => { c.consent_text = x; }, { placeholder: `You will get email from ${state.brand.name}. Unsubscribe any time.` }), 'Says what they are agreeing to. This is your record of consent.'),
+        check('Also ask for a first name', c.ask_name, (x) => { c.ask_name = x; })),
+      actions: [f ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox('Delete this form?', 'The link and any embed of it will stop working.', { label: 'Delete', danger: true })) { await api('DELETE', B('/forms/' + f.id)); m.close(); rerender(); } }) }, 'Delete') : null,
+        h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: act(async () => { await api(f ? 'PATCH' : 'POST', B('/forms' + (f ? '/' + f.id : '')), v); m.close(); rerender(); }) }, 'Save')],
+    });
+  };
+  const embed = (f) => `<iframe src="${f.url}" title="Sign up" style="width:100%;max-width:480px;height:420px;border:0"></iframe>`;
+  return h('div', { class: 'stack' },
+    pagehead('Sign-up forms', 'A hosted page you can link to or embed. Everyone who signs up gives consent and joins a list, which can start an automation.',
+      h('button', { class: 'btn primary', disabled: !lists.length, onclick: () => edit(null) }, icon('plus'), 'New form')),
+    state.meta.local ? h('div', { class: 'note warn' }, 'This copy of Mailroom runs on your own computer, so these links only work for you until it is put online.') : null,
+    forms.length ? h('div', { class: 'grid cols-2' }, forms.map((f) => h('div', { class: 'card stack' },
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, f.name), h('span', { class: 'pill' }, `Adds to ${f.list_name}`)),
+      h('div', { class: 'row' }, h('a', { class: 'btn small', href: f.url, target: '_blank', rel: 'noopener' }, 'Open form'), h('button', { class: 'btn small', onclick: () => copy(f.url) }, icon('copy'), 'Copy link'),
+        h('button', { class: 'btn small', onclick: () => copy(embed(f)) }, icon('copy'), 'Copy embed code'), h('button', { class: 'btn small', onclick: () => edit(f) }, 'Edit')),
+      h('small', {}, 'Your own site can also post straight to it: ', h('code', {}, `POST ${f.url.replace('/f/', '/api/v1/forms/')}`), ' with JSON ', h('code', {}, '{ "email": "…" }')))))
+      : h('div', { class: 'card' }, empty('No forms yet', lists.length ? 'Make one to start collecting subscribers.' : 'Create a list first, then come back.', null)));
+}

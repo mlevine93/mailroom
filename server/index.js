@@ -1,0 +1,253 @@
+// Entry point: builds the app, serves the interface and API, and runs the background worker.
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDb } from './db.js';
+import { makeSecrets, rand, sha, hashPassword, verifyPassword } from './crypto.js';
+import { createRouter, parseBody, cookies, clientIp, createLimiter, serveStatic, sendJson, HttpError, fail } from './http.js';
+import { adminRoutes } from './routes-admin.js';
+import { publicRoutes } from './routes-public.js';
+import { tickFlows } from './flows.js';
+import { tickCampaigns } from './campaigns.js';
+import { tickSender, recoverInterrupted } from './sender.js';
+import { normEmail, validEmail } from './audience.js';
+import { accountRoutes, canSeeBrand } from './accounts.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SESSION_MS = 30 * 86400e3;
+const COOKIE = 'mailroom_session';
+
+export function loadConfig(env = process.env) {
+  const port = Number(env.PORT) || 4455;
+  // On Railway: listen on every interface, keep data on the attached disk, use the service's public address, trust its proxy.
+  const railway = !!(env.RAILWAY_ENVIRONMENT_NAME || env.RAILWAY_PROJECT_ID);
+  if (railway && !env.RAILWAY_VOLUME_MOUNT_PATH) {
+    // Without a disk everything would vanish at the next deploy. Refuse to start rather than lose data.
+    throw new Error('No disk attached. In Railway, add a Volume to this service (mount path /data), then redeploy.');
+  }
+  const dataDir = path.resolve(env.MAILROOM_DATA || env.RAILWAY_VOLUME_MOUNT_PATH || path.join(ROOT, 'data'));
+  const dbPath = path.resolve(env.MAILROOM_DB || path.join(dataDir, 'mailroom.db'));
+  if (railway) {
+    const disk = path.resolve(env.RAILWAY_VOLUME_MOUNT_PATH);
+    const inside = (p) => p === disk || p.startsWith(disk + path.sep);
+    if (!inside(dataDir) || !inside(dbPath)) throw new Error(`MAILROOM_DATA and MAILROOM_DB must be on the attached disk (${disk}); anything else is wiped at the next deploy.`);
+  }
+  const publicUrl = String(env.PUBLIC_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : `http://localhost:${port}`)).replace(/\/+$/, '');
+  let secret = env.APP_SECRET;
+  if (!secret) {
+    // No secret supplied: keep one beside the database so links and stored keys survive restarts.
+    fs.mkdirSync(dataDir, { recursive: true });
+    const file = path.join(dataDir, 'secret.key');
+    if (!fs.existsSync(file)) fs.writeFileSync(file, rand(48), { mode: 0o600 });
+    secret = fs.readFileSync(file, 'utf8').trim();
+  }
+  return {
+    port, dataDir, publicUrl, secret,
+    host: env.HOST || (railway ? '0.0.0.0' : '127.0.0.1'),
+    dbFile: dbPath,
+    isLocal: /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(publicUrl),
+    allowLocalLive: env.ALLOW_LOCAL_LIVE === '1',
+    setupToken: env.SETUP_TOKEN || '',
+    trustProxy: env.TRUST_PROXY === '1' || (railway && env.TRUST_PROXY !== '0'),
+    tickMs: Number(env.TICK_MS) || 5000,
+  };
+}
+
+export function createApp(cfg, overrides = {}) {
+  const app = {
+    cfg, db: overrides.db || openDb(cfg.dbFile), secrets: makeSecrets(cfg.secret),
+    now: overrides.now || (() => Date.now()), providers: overrides.providers,
+    log: overrides.log || ((...a) => console.log(new Date().toISOString(), ...a)),
+  };
+  const { db } = app;
+  const limiter = createLimiter();
+  const router = createRouter();
+  const secure = cfg.publicUrl.startsWith('https://');
+  const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
+
+  const session = (req) => {
+    const token = cookies(req)[COOKIE];
+    if (!token) return null;
+    const s = db.get('SELECT s.*, u.email, u.name, u.role, u.all_brands FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?', sha(token));
+    if (!s || s.expires_at < app.now()) return null;
+    return s;
+  };
+  const startSession = (res, userId) => {
+    const token = rand(32);
+    const csrf = rand(18);
+    db.run('DELETE FROM sessions WHERE expires_at < ?', app.now());
+    db.run('INSERT INTO sessions(token_hash, user_id, csrf, expires_at) VALUES(?,?,?,?)', sha(token), userId, csrf, app.now() + SESSION_MS);
+    res.setHeader('Set-Cookie', `${COOKIE}=${token}; Max-Age=${SESSION_MS / 1000}; ${cookieFlags}`);
+    return csrf;
+  };
+  const isLoopback = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  // Whoever creates the owner account controls every brand. On your own machine, only a local browser may do it.
+  // On a server, it takes the SETUP_TOKEN you set in the environment.
+  const setupMode = () => (cfg.setupToken ? 'token' : cfg.isLocal && !cfg.trustProxy ? 'local' : 'blocked');
+  const sameOrigin = (req) => { const o = req.headers.origin; if (!o) return true; try { return o === cfg.publicUrl || new URL(o).host === req.headers.host; } catch { return false; } };
+  const password = (p) => (String(p || '').length >= 10 ? String(p) : fail(400, 'Use a password of at least 10 characters.'));
+
+  // ---- sign-in ----
+  // For the host's health check: answers once the database is open.
+  router.get('/api/health', () => ({ ok: !!db.get('SELECT 1 AS ok').ok }), { public: true });
+  router.get('/api/session', ({ req }) => {
+    const s = session(req);
+    const setupNeeded = !db.get('SELECT 1 AS x FROM users LIMIT 1');
+    return { setup_needed: setupNeeded, setup_mode: setupNeeded ? setupMode() : '', signed_in: !!s, csrf: s?.csrf || '', email: s?.email || '', name: s?.name || '', role: s?.role || '', user_id: s?.user_id || 0 };
+  }, { public: true });
+  router.post('/api/setup', ({ req, body, res }) => {
+    if (db.get('SELECT 1 AS x FROM users LIMIT 1')) fail(403, 'Setup is already done. Sign in instead.');
+    const mode = setupMode();
+    if (mode === 'blocked') fail(403, 'Set SETUP_TOKEN in the server environment, restart, and enter that code here.');
+    // Both the connection and the address typed in the browser must be this machine (a look-alike hostname pointed at 127.0.0.1 does not count).
+    const hostName = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    if (mode === 'local' && (!isLoopback(req) || !['localhost', '127.0.0.1', '[::1]'].includes(hostName))) fail(403, 'First-time setup must be done from the computer Mailroom is running on, at its localhost address.');
+    if (mode === 'token') {
+      const a = Buffer.from(sha(String(body.setup_token || ''))); const b = Buffer.from(sha(cfg.setupToken));
+      if (!crypto.timingSafeEqual(a, b)) fail(403, 'That setup code is not right.');
+    }
+    const email = normEmail(body.email);
+    if (!validEmail(email)) fail(400, 'Enter your email address.');
+    const id = db.insert(`INSERT INTO users(email, pass_hash, name, role, all_brands, created_at) VALUES(?,?,?,'owner',1,?)`, email, hashPassword(password(body.password)), String(body.name || '').slice(0, 80).trim(), app.now());
+    return { ok: true, csrf: startSession(res, id) };
+  }, { public: true, limit: [10, 15 * 60e3] });
+  router.post('/api/login', ({ body, res }) => {
+    const u = db.get('SELECT * FROM users WHERE email = ?', normEmail(body.email));
+    // Same work and same answer whether or not the account exists.
+    const ok = verifyPassword(body.password, u?.pass_hash || 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$' + 'A'.repeat(86) + '==') && !!u;
+    if (!ok) fail(401, 'That email and password do not match.');
+    return { ok: true, csrf: startSession(res, u.id) };
+  }, { public: true, limit: [10, 15 * 60e3] });
+  router.post('/api/logout', ({ req, res }) => {
+    const token = cookies(req)[COOKIE];
+    if (token) db.run('DELETE FROM sessions WHERE token_hash = ?', sha(token));
+    res.setHeader('Set-Cookie', `${COOKIE}=; Max-Age=0; ${cookieFlags}`);
+    return { ok: true };
+  }, { public: true });
+  router.post('/api/admin/password', ({ body, user }) => {
+    const u = db.get('SELECT * FROM users WHERE id = ?', user.user_id);
+    if (!verifyPassword(body.current, u.pass_hash)) fail(400, 'Your current password is not right.');
+    db.run('UPDATE users SET pass_hash = ? WHERE id = ?', hashPassword(password(body.next)), u.id);
+    db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', u.id, user.token_hash);
+    db.run(`DELETE FROM invites WHERE kind = 'reset' AND user_id = ? AND used_at IS NULL`, u.id);
+    return { ok: true };
+  });
+
+  accountRoutes(router, app, { startSession, password });
+  publicRoutes(router, app);
+  adminRoutes(router, app);
+
+  const webRoot = path.join(ROOT, 'web');
+  const APP_CSP = "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; frame-src 'self' about:; object-src 'none'; base-uri 'none'; form-action 'self'";
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+    const pathname = url.pathname;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    const found = router.match(req.method, pathname);
+    if (!found) {
+      if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('Content-Security-Policy', APP_CSP);
+        if (serveStatic(webRoot, pathname, res)) return;
+      }
+      return sendJson(res, 404, { error: 'Not found.' });
+    }
+    if (!found.opts.frame) res.setHeader('X-Frame-Options', 'DENY');
+    const ip = clientIp(req, cfg.trustProxy);
+    const [max, windowMs] = found.opts.limit || [0, 0];
+    if (max && !limiter(`${req.method}:${pathname.split('/').slice(0, 4).join('/')}:${ip}`, max, windowMs, app.now())) {
+      return sendJson(res, 429, { error: 'Too many requests. Wait a minute and try again.' }, { 'Retry-After': '60' });
+    }
+    let user = null;
+    if (!found.opts.public) {
+      user = session(req);
+      if (!user) return sendJson(res, 401, { error: 'Please sign in.' });
+      if (req.method !== 'GET') {
+        // Cross-site request forgery guard: the page must echo the token it was given, and the request must come from our own origin.
+        const origin = req.headers.origin;
+        if (origin && origin !== cfg.publicUrl && new URL(origin).host !== req.headers.host) return sendJson(res, 403, { error: 'Request blocked.' });
+        if (req.headers['x-csrf'] !== user.csrf) return sendJson(res, 403, { error: 'Your session expired. Reload the page.' });
+      }
+      if (found.opts.owner && user.role !== 'owner') return sendJson(res, 403, { error: 'Only the owner can do that.' });
+    }
+    if (req.method !== 'GET' && pathname.startsWith('/api/')) {
+      // API calls must be JSON. A plain web form on another site cannot send that, which shuts the door on forged requests,
+      // and "false" can never arrive as a text value that reads as true.
+      const hasBody = Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'];
+      if (hasBody && !String(req.headers['content-type'] || '').toLowerCase().includes('application/json')) return sendJson(res, 415, { error: 'Send JSON (Content-Type: application/json).' });
+      if ((['/api/setup', '/api/login', '/api/logout'].includes(pathname) || pathname.startsWith('/api/invite/')) && !sameOrigin(req)) return sendJson(res, 403, { error: 'Request blocked.' });
+    }
+    const body = await parseBody(req, pathname.includes('/import') ? 25 * 1024 * 1024 : 2 * 1024 * 1024);
+    if (!found.opts.public) {
+      const again = session(req);
+      if (!again || again.user_id !== user.user_id) return sendJson(res, 401, { error: 'Please sign in.' });
+      user = again;
+      if (found.opts.owner && user.role !== 'owner') return sendJson(res, 403, { error: 'Only the owner can do that.' });
+    }
+    const ctx = { req, res, params: found.params, query: url.searchParams, body, app, user, ip };
+    if (found.params.bid !== undefined) {
+      ctx.brand = db.get('SELECT * FROM brands WHERE id = ?', Number(found.params.bid) || 0);
+      // A login without access to this brand is told it does not exist, so brand names do not leak either.
+      if (!ctx.brand || (!found.opts.public && !canSeeBrand(app, user, ctx.brand.id))) return sendJson(res, 404, { error: 'That brand does not exist.' });
+    }
+    const result = await found.handler(ctx);
+    if (result !== null && !res.writableEnded) sendJson(res, 200, result ?? { ok: true });
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      const status = e instanceof HttpError || Number.isInteger(e.status) ? e.status : 500;
+      if (status >= 500) app.log('request failed', req.method, (() => { try { return new URL(req.url, 'http://x').pathname; } catch { return '[bad path]'; } })().replace(/\/(api\/invite|api\/v1\/forms|u|t\/o|t\/c|f)\/[^/]+/, '/$1/[hidden]'), e.stack || e.message);
+      if (!res.headersSent) sendJson(res, status, { error: status >= 500 ? 'Something went wrong on our side.' : e.message });
+      else res.end();
+    });
+  });
+
+  let timer = null;
+  let ticking = false;
+  const tick = async () => {
+    if (ticking) return;
+    ticking = true;
+    try {
+      tickCampaigns(app);
+      tickFlows(app);
+      await tickSender(app);
+    } catch (e) {
+      app.log('worker tick failed', e.stack || e.message);
+    } finally {
+      ticking = false;
+    }
+  };
+
+  return {
+    app, server, tick,
+    start() {
+      const stuck = recoverInterrupted(app);
+      if (stuck) app.log(`${stuck} message(s) were interrupted mid-send last time and were not retried.`);
+      timer = setInterval(tick, cfg.tickMs);
+      return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
+    },
+    async stop() {
+      clearInterval(timer);
+      await new Promise((resolve) => server.close(resolve));
+      if (!overrides.db) db.close();
+    },
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* no .env file, which is fine */ }
+  const cfg = loadConfig();
+  const instance = createApp(cfg);
+  instance.start().then(() => {
+    console.log(`Mailroom is running at ${cfg.publicUrl}  (data: ${cfg.dataDir})`);
+    if (cfg.isLocal) console.log('Running locally: brands stay in test mode until PUBLIC_URL points at a public address.');
+  });
+  const bye = () => instance.stop().finally(() => process.exit(0));
+  process.on('SIGINT', bye);
+  process.on('SIGTERM', bye);
+}

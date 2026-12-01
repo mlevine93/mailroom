@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: ['22.13', '24']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -f docker/Dockerfile -t mailroom .
+      - name: Start it and check it answers
+        run: |
+          docker run -d --name mr -p 4455:4455 -e SETUP_TOKEN=ci-check mailroom
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:4455/api/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs mr
+          exit 1

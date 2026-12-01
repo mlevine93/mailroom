@@ -1,0 +1,68 @@
+// One-off sends to lists and segments. A campaign only goes out after an explicit approve step.
+import { parse } from './db.js';
+import { matchProfiles } from './rules.js';
+import { enqueue } from './sender.js';
+
+export function cleanAudience(a) {
+  const ids = (v) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50) : []);
+  return { all: !!a?.all, lists: ids(a?.lists), segments: ids(a?.segments), exclude_lists: ids(a?.exclude_lists), exclude_segments: ids(a?.exclude_segments) };
+}
+
+// Who would get this campaign right now. Only people with marketing consent, never suppressed addresses.
+export function audienceProfiles(app, brandId, audienceJson) {
+  const a = cleanAudience(typeof audienceJson === 'string' ? parse(audienceJson, {}) : audienceJson);
+  const { db } = app;
+  const pick = new Map();
+  const add = (rows) => { for (const p of rows) pick.set(p.id, p); };
+  if (a.all) add(db.all('SELECT * FROM profiles WHERE brand_id = ?', brandId));
+  for (const id of a.lists) {
+    add(db.all('SELECT p.* FROM profiles p JOIN list_members m ON m.profile_id = p.id JOIN lists l ON l.id = m.list_id WHERE l.id = ? AND l.brand_id = ?', id, brandId));
+  }
+  for (const id of a.segments) {
+    const s = db.get('SELECT * FROM segments WHERE id = ? AND brand_id = ?', id, brandId);
+    if (s) add(matchProfiles(app, brandId, parse(s.rules, {})));
+  }
+  for (const id of a.exclude_lists) {
+    for (const r of db.all('SELECT m.profile_id FROM list_members m JOIN lists l ON l.id = m.list_id WHERE l.id = ? AND l.brand_id = ?', id, brandId)) pick.delete(r.profile_id);
+  }
+  for (const id of a.exclude_segments) {
+    const s = db.get('SELECT * FROM segments WHERE id = ? AND brand_id = ?', id, brandId);
+    if (s) for (const p of matchProfiles(app, brandId, parse(s.rules, {}))) pick.delete(p.id);
+  }
+  const suppressed = new Set(db.all('SELECT email FROM suppressions WHERE brand_id = ?', brandId).map((r) => r.email));
+  const all = [...pick.values()];
+  const eligible = all.filter((p) => p.status === 'subscribed' && !suppressed.has(p.email));
+  return { eligible, total: all.length, left_out: all.length - eligible.length };
+}
+
+// Turn approved, due campaigns into queued messages, and close out the ones that have finished.
+export function tickCampaigns(app) {
+  const { db } = app;
+  const now = app.now();
+  for (const c of db.all(`SELECT * FROM campaigns WHERE status = 'scheduled' AND approved_at IS NOT NULL AND scheduled_at <= ?`, now)) {
+    const brand = db.get('SELECT live FROM brands WHERE id = ?', c.brand_id);
+    if (!brand || !!brand.live !== !!c.approved_live) {
+      // It was approved as a test run and the brand has since gone live (or the reverse). That needs a fresh look.
+      db.run(`UPDATE campaigns SET status = 'draft', approved_at = NULL, scheduled_at = NULL WHERE id = ?`, c.id);
+      db.run('INSERT INTO audit(brand_id, action, detail, ts) VALUES(?,?,?,?)', c.brand_id, 'campaign.unapproved', `${c.name}: the brand switched between test mode and live after approval`, now);
+      continue;
+    }
+    db.tx(() => {
+      const { eligible } = audienceProfiles(app, c.brand_id, c.audience);
+      for (const p of eligible) enqueue(app, { brand_id: c.brand_id, profile_id: p.id, kind: 'campaign', campaign_id: c.id, to_email: p.email });
+      db.run(`UPDATE campaigns SET status = 'sending', started_at = ? WHERE id = ?`, now, c.id);
+    });
+  }
+  for (const c of db.all(`SELECT id FROM campaigns WHERE status = 'sending'`)) {
+    const left = db.get(`SELECT COUNT(*) AS n FROM messages WHERE campaign_id = ? AND status IN ('queued','sending')`, c.id).n;
+    if (!left) db.run(`UPDATE campaigns SET status = 'sent', finished_at = ? WHERE id = ?`, now, c.id);
+  }
+}
+
+export function campaignStats(app, campaignId) {
+  return app.db.get(
+    `SELECT COUNT(*) AS total, SUM(status = 'sent') AS sent, SUM(status = 'dry') AS dry, SUM(status = 'queued') AS queued,
+            SUM(status = 'skipped') AS skipped, SUM(status = 'failed') AS failed,
+            SUM(opened_at IS NOT NULL) AS opened, SUM(clicked_at IS NOT NULL) AS clicked
+       FROM messages WHERE campaign_id = ?`, campaignId);
+}

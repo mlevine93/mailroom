@@ -1,0 +1,142 @@
+import { h, api, state, toast, act, modal, menu, field, input, icon, go, isDirty, setDirty, num } from './ui.js';
+import { homePage, brandsPage, outboxPage, formsPage } from './pages/main.js';
+import { peoplePage, profilePage, audiencesPage } from './pages/people.js';
+import { campaignsPage, campaignPage, emailsPage, emailPage, flowsPage, flowPage } from './pages/sending.js';
+import { settingsPage } from './pages/settings.js';
+import { loginsPage, joinScreen } from './pages/logins.js';
+
+const root = document.getElementById('app');
+const NAV = [
+  ['home', 'Home', 'home'], ['people', 'People', 'people'], ['audiences', 'Lists & segments', 'lists'], ['campaigns', 'Campaigns', 'send'],
+  ['flows', 'Automations', 'flow'], ['emails', 'Saved emails', 'mail'], ['outbox', 'Outbox', 'inbox'], ['forms', 'Sign-up forms', 'form'], ['settings', 'Settings', 'cog'],
+];
+const PAGES = {
+  home: homePage, people: (a) => (a[0] ? profilePage(a[0]) : peoplePage()), audiences: audiencesPage,
+  campaigns: (a) => (a[0] ? campaignPage(a[0]) : campaignsPage()), flows: (a) => (a[0] ? flowPage(a[0]) : flowsPage()),
+  emails: (a) => (a[0] ? emailPage(a[0]) : emailsPage()), outbox: outboxPage, forms: formsPage, settings: settingsPage,
+};
+
+const COLORS = ['#1f4fd8', '#0f7a4a', '#b4521a', '#7a3fc4', '#b42362', '#0c7c8a', '#5b6472'];
+export const brandColor = (b) => b.theme?.primary && b.theme.primary !== '#1f6feb' ? b.theme.primary : COLORS[b.id % COLORS.length];
+export const avatar = (b) => h('span', { class: 'avatar', style: { background: brandColor(b) } }, (b.name || '?').trim()[0]?.toUpperCase() || '?');
+
+export async function loadBrands() {
+  const d = await api('GET', '/api/admin/brands');
+  state.brands = d.brands;
+  state.meta = { public_url: d.public_url, local: d.local, providers: d.providers, default_theme: d.default_theme };
+  if (state.brand) state.brand = state.brands.find((b) => b.id === state.brand.id) || null;
+  return d;
+}
+
+export function newBrandDialog() {
+  const v = { name: '', from_email: '', postal_address: '', website: '' };
+  const m = modal({
+    title: 'Add a brand',
+    body: h('div', { class: 'stack' },
+      h('p', { class: 'muted' }, 'Each brand has its own people, emails, look and sending address. Nothing is shared between brands.'),
+      field('Brand name', input('', (x) => { v.name = x; }, { placeholder: 'e.g. Corner Bakery' })),
+      field('Emails come from', input('', (x) => { v.from_email = x; }, { type: 'email', placeholder: 'hello@yourdomain.com' }), 'You can change this later.'),
+      field('Website', input('', (x) => { v.website = x; }, { placeholder: 'https://' })),
+      field('Postal address', input('', (x) => { v.postal_address = x; }), 'Shown at the bottom of marketing emails. The law requires a real mailing address.')),
+    actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+      h('button', { class: 'btn primary', onclick: act(async () => { const r = await api('POST', '/api/admin/brands', v); m.close(); await loadBrands(); go(`/b/${r.brand.id}/home`); }) }, 'Add brand')],
+  });
+}
+
+function brandMenu(anchor) {
+  menu(anchor, [
+    { label: 'Switch brand' },
+    ...state.brands.map((b) => ({ label: b.name, icon: avatar(b), href: `#/b/${b.id}/home` })),
+    '-', { label: 'All brands', icon: icon('grid'), href: '#/brands' }, { label: 'Add a brand', icon: icon('plus'), onclick: newBrandDialog },
+  ]);
+}
+
+function shell(section, content) {
+  const b = state.brand;
+  const side = h('aside', { class: 'side' },
+    b ? h('button', { class: 'brandpick', 'aria-haspopup': 'menu', onclick: (e) => brandMenu(e.currentTarget) }, avatar(b),
+      h('span', { class: 'name' }, b.name, h('span', { class: 'sub' }, b.live ? 'Live' : 'Test mode')), icon('chev'))
+      : h('a', { class: 'brandpick', href: '#/brands' }, h('span', { class: 'name' }, 'Mailroom')),
+    b ? h('nav', { class: 'nav', 'aria-label': 'Sections' }, NAV.map(([key, label, ic]) =>
+      h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === section ? 'page' : null, title: label }, icon(ic), h('span', {}, label)))) : null,
+    h('div', { class: 'foot' },
+      h('a', { class: 'btn ghost small', href: '#/brands' }, icon('grid'), 'All brands'),
+      state.role === 'owner' ? h('a', { class: 'btn ghost small', href: '#/logins', 'aria-current': section === 'logins' ? 'page' : null }, icon('people'), 'Logins') : null,
+      h('small', { class: 'muted', style: { padding: '4px 10px' } }, state.name || state.email),
+      h('button', { class: 'btn ghost small', onclick: act(async () => { await api('POST', '/api/logout', {}); location.reload(); }) }, 'Sign out')));
+  const banner = !b ? null : b.live
+    ? h('div', { class: 'banner live' }, h('span', { class: 'grow' }, h('b', {}, 'Live. '), `Approved campaigns and automations that are on send real email from ${b.from_email}.`))
+    : h('div', { class: 'banner' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode. '), 'Nothing is emailed to anyone. Every email is written to the Outbox so you can read exactly what would go out.'),
+      h('a', { class: 'btn small', href: `#/b/${b.id}/settings` }, 'Sending settings'));
+  root.className = 'shell';
+  root.replaceChildren(side, h('main', { class: 'main', id: 'main', tabindex: '-1' }, banner, content));
+}
+
+let current = location.hash;
+let seq = 0;
+async function route() {
+  if (location.hash !== current && isDirty() && !confirm('You have changes that are not saved. Leave without saving?')) { history.replaceState(null, '', current); return; }
+  current = location.hash;
+  setDirty(null);
+  document.querySelectorAll('.menu').forEach((m) => m.remove());
+  const mine = ++seq;
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  try {
+    if (parts[0] === 'join' && parts[1]) return joinScreen(root, parts[1], start);
+    if (parts[0] === 'logins') { state.brand = null; const el = await loginsPage(); if (mine === seq) shell('logins', el); return; }
+    if (parts[0] === 'b' && parts[1]) {
+      state.brand = state.brands.find((x) => String(x.id) === parts[1]) || null;
+      if (!state.brand) { await loadBrands(); state.brand = state.brands.find((x) => String(x.id) === parts[1]) || null; }
+      if (!state.brand) return go('/brands');
+      localStorage.setItem('mailroom.brand', state.brand.id);
+      const section = PAGES[parts[2]] ? parts[2] : 'home';
+      const el = await PAGES[section](parts.slice(3));
+      if (mine === seq) shell(section, el);
+    } else {
+      state.brand = null;
+      if (parts[0] === 'brands' || !state.brands.length) await loadBrands();
+      if (!state.brands.length || parts[0] === 'brands') { const el = await brandsPage(); if (mine === seq) shell('', el); return; }
+      const last = state.brands.find((x) => String(x.id) === localStorage.getItem('mailroom.brand')) || state.brands[0];
+      return go(`/b/${last.id}/home`);
+    }
+    if (mine === seq) scrollTo(0, 0);
+  } catch (e) {
+    if (mine === seq) shell(parts[2] || '', h('div', { class: 'card' }, h('h2', {}, 'This page could not load'), h('p', { class: 'muted' }, e.message), h('button', { class: 'btn', onclick: () => route() }, 'Try again')));
+  }
+}
+export const rerender = () => route();
+
+function authScreen(setup, mode) {
+  const v = { email: '', password: '', setup_token: '' };
+  const submit = act(async (e) => {
+    e.preventDefault();
+    const r = await api('POST', setup ? '/api/setup' : '/api/login', v);
+    state.csrf = r.csrf; state.email = v.email;
+    await start();
+  });
+  root.className = 'auth';
+  root.replaceChildren(h('form', { class: 'card stack', onsubmit: submit },
+    h('div', {}, h('div', { class: 'logo' }, (() => { const i = icon('mail'); i.style.cssText = 'width:22px;height:22px;color:#fff'; return i; })()),
+      h('h1', {}, setup ? 'Set up Mailroom' : 'Sign in'), h('p', { class: 'muted' }, setup ? 'Create the owner account. It sees every business, and you can invite others later.' : 'Welcome back.')),
+    field('Email', input('', (x) => { v.email = x; }, { type: 'email', autocomplete: 'username', required: true })),
+    field('Password', input('', (x) => { v.password = x; }, { type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true, minlength: setup ? 10 : null }), setup ? 'At least 10 characters.' : null),
+    setup && mode === 'token' ? field('Setup code', input('', (x) => { v.setup_token = x; }, { type: 'password', autocomplete: 'off', required: true }), 'The SETUP_TOKEN value from the server settings.') : null,
+    setup && mode === 'blocked' ? h('div', { class: 'note warn' }, 'This copy is reachable from the internet, so first-time setup is locked. Set SETUP_TOKEN in the server environment, restart, then come back.') : null,
+    h('button', { class: 'btn primary', type: 'submit', disabled: setup && mode === 'blocked' }, setup ? 'Create account' : 'Sign in')));
+  root.querySelector('input').focus();
+}
+
+async function start() {
+  // An invite or new-password link works whether or not someone is already signed in.
+  const m = /^#\/join\/([\w-]+)/.exec(location.hash);
+  if (m) return joinScreen(root, m[1], start);
+  const s = await api('GET', '/api/session');
+  if (!s.signed_in) return authScreen(s.setup_needed, s.setup_mode);
+  state.csrf = s.csrf; state.email = s.email; state.name = s.name; state.role = s.role;
+  await loadBrands();
+  window.removeEventListener('hashchange', route);
+  window.addEventListener('hashchange', route);
+  await route();
+}
+start().catch((e) => { root.textContent = 'Mailroom could not start: ' + e.message; });
+export { toast, num };

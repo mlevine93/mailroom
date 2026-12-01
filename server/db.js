@@ -1,0 +1,182 @@
+// SQLite storage using Node's built-in driver. No native modules to install.
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// Each entry runs once, in order. Never edit an entry after release: add a new one.
+export const MIGRATIONS = [
+  `
+  CREATE TABLE users(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE sessions(
+    token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    csrf TEXT NOT NULL, expires_at INTEGER NOT NULL);
+
+  CREATE TABLE brands(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+    from_name TEXT NOT NULL DEFAULT '', from_email TEXT NOT NULL DEFAULT '', reply_to TEXT NOT NULL DEFAULT '',
+    postal_address TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '', logo_url TEXT NOT NULL DEFAULT '',
+    theme TEXT NOT NULL DEFAULT '{}',
+    provider TEXT NOT NULL DEFAULT 'none', provider_config TEXT NOT NULL DEFAULT '',
+    live INTEGER NOT NULL DEFAULT 0, rate_per_min INTEGER NOT NULL DEFAULT 30,
+    track_opens INTEGER NOT NULL DEFAULT 1, track_clicks INTEGER NOT NULL DEFAULT 1,
+    public_key TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE api_keys(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
+    created_at INTEGER NOT NULL, last_used_at INTEGER);
+
+  CREATE TABLE profiles(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    email TEXT NOT NULL, first_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '',
+    props TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'none',
+    consent_source TEXT NOT NULL DEFAULT '', consent_at INTEGER,
+    token TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    UNIQUE(brand_id, email));
+  CREATE INDEX profiles_brand_status ON profiles(brand_id, status);
+
+  CREATE TABLE lists(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+  CREATE TABLE list_members(
+    list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    added_at INTEGER NOT NULL, source TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(list_id, profile_id));
+  CREATE INDEX list_members_profile ON list_members(profile_id);
+  CREATE TABLE segments(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '{"match":"all","conditions":[]}', created_at INTEGER NOT NULL);
+
+  CREATE TABLE events(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, props TEXT NOT NULL DEFAULT '{}', value REAL, ts INTEGER NOT NULL, dedupe_key TEXT);
+  CREATE UNIQUE INDEX events_dedupe ON events(brand_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+  CREATE INDEX events_profile ON events(profile_id, name, ts);
+  CREATE INDEX events_brand ON events(brand_id, ts);
+
+  CREATE TABLE templates(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', preheader TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'blocks', blocks TEXT NOT NULL DEFAULT '[]', html TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+  CREATE TABLE campaigns(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', preheader TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'blocks', blocks TEXT NOT NULL DEFAULT '[]', html TEXT NOT NULL DEFAULT '',
+    audience TEXT NOT NULL DEFAULT '{"all":false,"lists":[],"segments":[],"exclude_lists":[],"exclude_segments":[]}',
+    status TEXT NOT NULL DEFAULT 'draft',
+    scheduled_at INTEGER, approved_at INTEGER, approved_live INTEGER NOT NULL DEFAULT 0, started_at INTEGER, finished_at INTEGER,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+
+  CREATE TABLE flows(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', kind TEXT NOT NULL DEFAULT 'marketing',
+    trigger_def TEXT NOT NULL DEFAULT '{}', reentry TEXT NOT NULL DEFAULT 'once', exit_event TEXT NOT NULL DEFAULT '',
+    steps TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  CREATE TABLE flow_runs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, flow_id INTEGER NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    brand_id INTEGER NOT NULL, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'active', step_id TEXT, next_at INTEGER,
+    context TEXT NOT NULL DEFAULT '{}', started_at INTEGER NOT NULL, finished_at INTEGER,
+    exit_reason TEXT NOT NULL DEFAULT '');
+  CREATE INDEX flow_runs_due ON flow_runs(status, next_at);
+  CREATE INDEX flow_runs_flow ON flow_runs(flow_id, profile_id);
+
+  CREATE TABLE messages(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    profile_id INTEGER REFERENCES profiles(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL, campaign_id INTEGER, flow_id INTEGER, step_id TEXT, run_id INTEGER,
+    to_email TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', html TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued', reason TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '', provider_id TEXT NOT NULL DEFAULT '',
+    token TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL, send_after INTEGER NOT NULL,
+    sent_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+    opened_at INTEGER, clicked_at INTEGER, opens INTEGER NOT NULL DEFAULT 0, clicks INTEGER NOT NULL DEFAULT 0);
+  CREATE UNIQUE INDEX messages_campaign_once ON messages(campaign_id, profile_id) WHERE campaign_id IS NOT NULL;
+  CREATE UNIQUE INDEX messages_flow_once ON messages(run_id, step_id) WHERE run_id IS NOT NULL;
+  CREATE INDEX messages_queue ON messages(status, send_after);
+  CREATE INDEX messages_brand ON messages(brand_id, created_at);
+  CREATE INDEX messages_profile ON messages(profile_id);
+  CREATE INDEX messages_provider ON messages(provider_id);
+  CREATE TABLE message_events(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    brand_id INTEGER NOT NULL, type TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL);
+  CREATE INDEX message_events_msg ON message_events(message_id);
+
+  CREATE TABLE suppressions(
+    brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE, email TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, PRIMARY KEY(brand_id, email));
+
+  CREATE TABLE forms(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, config TEXT NOT NULL DEFAULT '{}', token TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL);
+
+  CREATE TABLE audit(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, brand_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL);
+  `,
+  `
+  ALTER TABLE users ADD COLUMN name TEXT NOT NULL DEFAULT '';
+  ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+  ALTER TABLE users ADD COLUMN all_brands INTEGER NOT NULL DEFAULT 0;
+  UPDATE users SET role = 'owner', all_brands = 1 WHERE id = (SELECT MIN(id) FROM users);
+  CREATE TABLE user_brands(
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+    PRIMARY KEY(user_id, brand_id));
+  CREATE TABLE invites(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL DEFAULT '',
+    all_brands INTEGER NOT NULL DEFAULT 0, brands TEXT NOT NULL DEFAULT '[]', created_by INTEGER,
+    expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL);
+  `,
+];
+
+export function openDb(file = ':memory:') {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+  const raw = new DatabaseSync(file);
+  raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  const version = raw.prepare('PRAGMA user_version').get().user_version;
+  for (let i = version; i < MIGRATIONS.length; i++) {
+    raw.exec('BEGIN');
+    try {
+      raw.exec(MIGRATIONS[i]);
+      raw.exec(`PRAGMA user_version = ${i + 1}`);
+      raw.exec('COMMIT');
+    } catch (e) {
+      raw.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  const cache = new Map();
+  const stmt = (sql) => {
+    let s = cache.get(sql);
+    if (!s) { s = raw.prepare(sql); cache.set(sql, s); }
+    return s;
+  };
+  // node:sqlite rejects undefined and booleans, so normalise them here.
+  const fix = (p) => p.map((v) => (v === undefined ? null : v === true ? 1 : v === false ? 0 : v));
+  let depth = 0;
+  return {
+    raw,
+    get: (sql, ...p) => stmt(sql).get(...fix(p)),
+    all: (sql, ...p) => stmt(sql).all(...fix(p)),
+    run: (sql, ...p) => stmt(sql).run(...fix(p)),
+    insert: (sql, ...p) => Number(stmt(sql).run(...fix(p)).lastInsertRowid),
+    tx(fn) {
+      if (depth) return fn();
+      depth++;
+      raw.exec('BEGIN IMMEDIATE');
+      try { const r = fn(); raw.exec('COMMIT'); return r; }
+      catch (e) { raw.exec('ROLLBACK'); throw e; }
+      finally { depth--; }
+    },
+    close: () => raw.close(),
+  };
+}
+
+export const parse = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
