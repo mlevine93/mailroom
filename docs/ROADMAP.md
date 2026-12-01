@@ -56,8 +56,8 @@ Built in phases so each one can be checked before the next starts. Status words:
 | Security policy, contributing guide, bug template | Done 2026-12-01 |
 | CI running the tests on Windows, macOS and Linux, plus a Docker build | Done 2026-12-01: `.github/workflows/test.yml` |
 | Dockerfile | Done 2026-12-01. Built and started in CI, not yet run on a real server |
-| One-click "Deploy on Railway" template | Next. Needs a template published from a Railway account |
-| Screenshots in the README | Next |
+| One-click "Deploy on Railway" template | Done 2026-12-01. Test deploy came up with storage, address and a generated setup code |
+| Screenshots in the README | Done 2026-12-01, from a demo with made-up sample businesses |
 | Name check | Next |
 | Brevo HTTPS adapter (a free option that works on Railway Hobby) | Later |
 

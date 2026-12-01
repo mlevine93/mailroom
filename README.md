@@ -6,7 +6,24 @@ It is one Node program with no dependencies to install. The database is a single
 
 **Status: early (0.1).** Built to replace Klaviyo for the author's own small businesses, and still young. Expect rough edges, back up your data, and report what breaks. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
-**Start here:** [Install it](docs/INSTALL.md) → [Connect a sending service](docs/SENDING.md) → go live.
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/akZG9w?referralCode=7CpDFq)
+
+**Start here:** click the button above (about 3 minutes, [what happens next](docs/INSTALL.md#one-click-railway)) → [connect a sending service](docs/SENDING.md) → go live.
+
+![Home screen for a sample brand: setup checklist, emails sent, subscribers and latest activity](docs/screenshots/home.jpg)
+
+<table>
+<tr>
+<td><img src="docs/screenshots/automation.jpg" alt="Automation builder: a welcome series with emails, waits and a yes/no split"></td>
+<td><img src="docs/screenshots/email-editor.jpg" alt="Email editor with blocks on the left and a live preview on the right"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/outbox.jpg" alt="Outbox listing every email written in test mode"></td>
+<td><img src="docs/screenshots/brands.jpg" alt="All brands: three businesses side by side, each in test mode"></td>
+</tr>
+</table>
+
+<sub>Screenshots use made-up sample businesses and example.com addresses.</sub>
 
 ## What it does
 
@@ -34,7 +51,7 @@ node server/index.js
 
 Open http://localhost:4455, create the owner account, add a brand. Everything works in test mode: emails land in the Outbox instead of being sent.
 
-**Run it for real:** it has to be online at a public address, because the unsubscribe and tracking links inside each email point back at it. [docs/INSTALL.md](docs/INSTALL.md) walks through Railway step by step, and Docker on your own server.
+**Run it for real:** it has to be online at a public address, because the unsubscribe and tracking links inside each email point back at it. The **Deploy on Railway** button above does it in one click. [docs/INSTALL.md](docs/INSTALL.md) also covers setting up Railway by hand and Docker on your own server.
 
 Run the tests with `npm test`.
 

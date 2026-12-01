@@ -4,7 +4,8 @@ Mailroom is one Node program and one SQLite file. Pick where it runs:
 
 | Where | Cost | Good for |
 |---|---|---|
-| [Railway](#railway) | Hobby plan, about $5 a month (check [railway.com/pricing](https://railway.com/pricing)) | Most people. No server to look after |
+| [Railway, one click](#one-click-railway) | Hobby plan, about $5 a month (check [railway.com/pricing](https://railway.com/pricing)) | Most people. No server to look after |
+| [Railway, by hand](#railway-by-hand) | Same | People who want their own fork to change the code |
 | [Any server with Docker](#docker-on-your-own-server) | A small VPS is typically a few dollars a month | People who already run a server |
 | [Your own computer](#try-it-on-your-own-computer) | Free | Trying it out. Cannot go live |
 
@@ -12,7 +13,22 @@ All of them need a sending service as well. Read [SENDING.md](SENDING.md) before
 
 ---
 
-## Railway
+## One-click Railway
+
+About 3 minutes. You need a [Railway](https://railway.com) account.
+
+1. Click [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/akZG9w?referralCode=7CpDFq) and then **Deploy**.
+2. Railway builds Mailroom with permanent storage at `/data`, a public address, and a random `SETUP_TOKEN`. Wait until the service shows **Online** (a couple of minutes).
+3. Open the service → **Variables** → copy the value of `SETUP_TOKEN`.
+4. Open the address shown under the service name. On **Set up Mailroom**, enter your email, a password of at least 10 characters, and the `SETUP_TOKEN` value.
+
+Done. Next: [add your first brand](#after-installing).
+
+To change the code yourself later, use **Eject** in the service's Settings → Source, which copies the repository into your own GitHub.
+
+---
+
+## Railway by hand
 
 About 10 minutes. You need a [GitHub](https://github.com) account and a [Railway](https://railway.com) account.
 
@@ -142,7 +158,10 @@ Everything is in the data folder (`/data` on Railway): `mailroom.db` and `secret
 
 ## Updating
 
-- **Railway:** on GitHub, click **Sync fork** on your copy. Railway rebuilds on its own. The database updates itself on start.
+- **Railway, one click:** the service's Settings → Source → **Check for updates**.
+- **Railway, by hand:** on GitHub, click **Sync fork** on your copy. Railway rebuilds on its own.
+
+The database updates itself on start.
 - **Docker:** `git pull`, `docker build -f docker/Dockerfile -t mailroom .`, then stop, remove and re-run the container with the same volume.
 
 Back up before every update.
