@@ -31,6 +31,9 @@ test('the landing page is off unless LANDING turns it on', async () => {
     assert.match(js, /location\.replace\('\/\?signin' \+ location\.hash\)/, 'older invite links are passed on to the app');
     const html = await page.text();
     assert.match(html, /Own Your Email/);
+    const shots = [...html.matchAll(/<img [^>]*>/g)].map((m) => [/src="([^"]+)"/.exec(m[0])?.[1], /alt="([^"]+)"/.exec(m[0])?.[1]]);
+    assert.equal(shots.length, 4);
+    for (const [src, alt] of shots) { assert.ok(alt, 'every picture is described'); assert.equal((await on.get(src)).status, 200, src); }
     assert.doesNotMatch(html.replace('<script src="/landing.js"></script>', ''), /<script|<style| style=| on[a-z]+=/, 'one script file and nothing inline, so the strict policy holds');
     assert.doesNotMatch(html, /\bAI\b/);
     assert.equal((await on.get('/landing.css')).status, 200);
