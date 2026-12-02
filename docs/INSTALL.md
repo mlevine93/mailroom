@@ -53,7 +53,7 @@ Everything Own Your Email knows lives on this volume: people, emails, history, a
 1. Open the service → **Settings** → **Networking** → **Generate Domain**.
 2. Port: `8080`. Click **Generate Domain**.
 
-You get an address like `mailroom-production-1234.up.railway.app`. Unsubscribe links, tracking and sign-up forms point at it. You can add your own domain here later (for example `mail.yourbusiness.com`).
+You get an address like `yourapp-production-1234.up.railway.app`. Unsubscribe links, tracking and sign-up forms point at it. You can add your own domain here later (for example `mail.yourbusiness.com`).
 
 ### 5. Set two variables
 
@@ -89,16 +89,16 @@ Next: [add your first brand](#after-installing).
 Needs Docker and a domain pointed at the server, with HTTPS in front (Caddy, nginx or your host's proxy).
 
 ```
-git clone https://github.com/mlevine93/mailroom.git
-cd mailroom
-docker build -f docker/Dockerfile -t mailroom .
-docker run -d --name mailroom --restart unless-stopped \
+git clone https://github.com/mlevine93/ownyouremail.git
+cd ownyouremail
+docker build -f docker/Dockerfile -t ownyouremail .
+docker run -d --name ownyouremail --restart unless-stopped \
   -p 127.0.0.1:4455:4455 \
-  -v mailroom-data:/data \
+  -v ownyouremail-data:/data \
   -e PUBLIC_URL=https://mail.yourbusiness.com \
   -e SETUP_TOKEN="paste-your-random-code-here" \
   -e TRUST_PROXY=1 \
-  mailroom
+  ownyouremail
 ```
 
 Point your HTTPS proxy at `127.0.0.1:4455`. With Caddy the whole config is:
@@ -118,8 +118,8 @@ Without Docker: install Node 22.13 or newer, copy `.env.example` to `.env`, fill
 Needs [Node](https://nodejs.org) 22.13 or newer.
 
 ```
-git clone https://github.com/mlevine93/mailroom.git
-cd mailroom
+git clone https://github.com/mlevine93/ownyouremail.git
+cd ownyouremail
 node server/index.js
 ```
 
@@ -159,9 +159,9 @@ It writes one complete, checked copy of the database plus `secret.key` and the u
 - **Your own server (Docker):** stop it for a few seconds, archive the volume, start it again. Own Your Email picks up where it left off.
 
   ```
-  docker stop mailroom
-  docker run --rm -v mailroom-data:/data -v "$PWD":/backup alpine tar czf "/backup/mailroom-$(date +%F).tgz" -C /data .
-  docker start mailroom
+  docker stop ownyouremail
+  docker run --rm -v ownyouremail-data:/data -v "$PWD":/backup alpine tar czf "/backup/ownyouremail-$(date +%F).tgz" -C /data .
+  docker start ownyouremail
   ```
 
   Then copy the `.tgz` file off the server. Without Docker, either run the backup command above, or stop the app, copy the whole data folder, and start it again.
@@ -175,9 +175,9 @@ It writes one complete, checked copy of the database plus `secret.key` and the u
 With Docker:
 
 ```
-docker stop mailroom
-docker run --rm -v mailroom-data:/data -v "$PWD":/backup alpine sh -c "rm -rf /data/* && tar xzf /backup/mailroom-DATE.tgz -C /data"
-docker start mailroom
+docker stop ownyouremail
+docker run --rm -v ownyouremail-data:/data -v "$PWD":/backup alpine sh -c "rm -rf /data/* && tar xzf /backup/ownyouremail-DATE.tgz -C /data"
+docker start ownyouremail
 ```
 
 The app refuses to start if it finds a database without its `secret.key`, so a half-restored backup cannot quietly break your saved keys. Test a restore once before you need it.
@@ -193,7 +193,7 @@ Back up before every update, and read [CHANGELOG.md](../CHANGELOG.md) for anythi
 
 - **Railway, one click:** the service's Settings → Source → **Check for updates**.
 - **Railway, by hand:** on GitHub, click **Sync fork** on your copy. Railway rebuilds on its own.
-- **Docker:** `git pull`, `docker build -f docker/Dockerfile -t mailroom .`, then `docker stop mailroom && docker rm mailroom` and run the same `docker run` command as before. The data stays in the `mailroom-data` volume.
+- **Docker:** `git pull`, `docker build -f docker/Dockerfile -t ownyouremail .`, then `docker stop ownyouremail && docker rm ownyouremail` and run the same `docker run` command as before. The data stays in the `ownyouremail-data` volume.
 
 The database updates itself on start. Going back to an older version after that is not supported: the app refuses to open a database made by a newer one. Restore the backup you took instead.
 

@@ -49,8 +49,8 @@ It is one Node program with no dependencies to install. The database is a single
 **Try it on your computer** (Node 22.13 or newer):
 
 ```
-git clone https://github.com/mlevine93/mailroom.git
-cd mailroom
+git clone https://github.com/mlevine93/ownyouremail.git
+cd ownyouremail
 node server/index.js
 ```
 
