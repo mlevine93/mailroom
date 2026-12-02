@@ -13,7 +13,7 @@ const IF_TAG = /\{%\s*(if|elif|else|endif)\b\s*([^%]*?)\s*%\}/g;
 // Supports: a value on its own (true when filled in), ==, !=, not, and, or. Blocks can be nested.
 function condition(source, ctx) {
   const quoted = [];
-  const expr = String(source).replace(/'[^']*'|"[^"]*"/g, (m) => { quoted.push(m.slice(1, -1)); return `\u0000${quoted.length - 1}\u0000`; });
+  const expr = decode(source).replace(/'[^']*'|"[^"]*"/g, (m) => { quoted.push(m.slice(1, -1)); return `\u0000${quoted.length - 1}\u0000`; });
   const value = (t) => {
     const s = t.trim();
     const q = /^\u0000(\d+)\u0000$/.exec(s);
@@ -162,10 +162,10 @@ function blockHtml(b, t) {
       return `<div style="text-align:${align(b.align)};">${markdown(b.text, t.link)}</div>`;
     case 'signature': {
       const sig = pickSignature(t.signatures, b.signature_id);
-      return sig ? `<div style="text-align:${align(b.align)};margin:0 0 16px;">${cleanRichHtml(sig.html, { link: t.link, paragraph: '0' })}</div>` : '';
+      return sig ? `<div style="text-align:${align(b.align)};margin:0 0 16px;">${signatureHtml(sig, t)}</div>` : '';
     }
     case 'button':
-      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${align(b.align || 'center')}" style="margin:8px ${b.align === 'left' ? '0' : 'auto'} 22px;"><tr><td style="background:${hex(b.color, t.primary)};border-radius:${Math.min(t.radius, 24)}px;"><a href="${esc(safeUrl(b.url))}" style="display:inline-block;padding:13px 26px;font-family:${t.font};font-size:16px;font-weight:bold;color:${hex(b.text_color, t.button_text)};text-decoration:none;">${esc(applySignatureTags(b.label || 'Open', t, true))}</a></td></tr></table>`;
+      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${align(b.align || 'center')}" style="margin:8px ${b.align === 'left' ? '0' : 'auto'} 22px;"><tr><td style="background:${hex(b.color, t.primary)};border-radius:${Math.min(t.radius, 24)}px;"><a href="${esc(safeUrl(b.url))}" style="display:inline-block;padding:13px 26px;font-family:${t.font};font-size:16px;font-weight:bold;color:${hex(b.text_color, t.button_text)};text-decoration:none;">${esc(labelText(b.label || 'Open', t))}</a></td></tr></table>`;
     case 'image': {
       if (!b.src) return '';
       const w = Math.max(40, Math.min(536, Number(b.width) || 536));
@@ -199,26 +199,37 @@ export function cleanBlocks(blocks) {
   });
 }
 
-function blockText(b, t) {
-  const plain = (s) => String(s || '').replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)').replace(/\*\*?([^*]+)\*\*?/g, '$1');
+// The same block as blockHtml, shaped for the plain-text version. It is merged and link-checked as HTML and only then
+// turned into text, so both versions say the same thing. \u0001…\u0002 marks a heading, \u0003…\u0003 a button address.
+function blockTextHtml(b, t) {
   switch (b?.type) {
-    case 'heading': return plain(b.text).toUpperCase();
-    case 'text': return b.rich != null ? stripHtml(cleanRichHtml(b.rich)) : plain(b.text);
-    case 'signature': { const sig = pickSignature(t.signatures, b.signature_id); return sig ? stripHtml(cleanRichHtml(sig.html)) : ''; }
-    case 'button': return `${b.label || 'Open'}: ${b.url || ''}`;
-    case 'divider': return '----------';
-    case 'html': return stripHtml(b.html);
+    case 'heading': return `<p>\u0001${markdown(b.text, t.link)}\u0002</p>`;
+    case 'button': return `<p>${esc(labelText(b.label || 'Open', t))}: <a href="${esc(safeUrl(b.url))}">\u0003</a>\u0003</p>`;
+    case 'divider': return '<p>----------</p>';
+    case 'text': case 'signature': case 'html': return blockHtml(b, t);
     default: return '';
   }
 }
+const blocksText = (html) => stripHtml(html)
+  .replace(/\u0001([^\u0001\u0002]*)\u0002/g, (_, s) => s.trim().toUpperCase())
+  .replace(/\u0003 \(([^\u0003]*)\)\u0003/g, '$1').replace(/[\u0001-\u0003]/g, '').replace(/\n{3,}/g, '\n\n').trim();
 
-export const stripHtml = (html) => String(html || '')
-  .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '')
-  .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)')
-  .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|h\d|tr|li)>/gi, '\n\n')
-  .replace(/<[^>]+>/g, '')
-  .replace(/&nbsp;/g, ' ').replace(/&#0*39;/g, "'").replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-  .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+// Links become "label (address)".
+export function stripHtml(html) {
+  const src = String(html || '').replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '');
+  let out = ''; let last = 0; let href = '';
+  for (let m; (m = nextTag(src, last));) {
+    out += src.slice(last, m.index);
+    last = m.end;
+    if (m.name === 'a') {
+      if (m.closing) { if (href) out += ` (${href})`; href = ''; } else href = (m.attrs.find((a) => a.name === 'href')?.value || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    } else if (m.name === 'br') out += '\n';
+    else if (m.closing && /^(p|div|h\d|tr|li)$/.test(m.name)) out += '\n\n';
+  }
+  return (out + src.slice(last)).replace(/<[^<>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&#0*39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 // A saved signature by id, or the brand's default one when the id is 0 or no longer exists.
 export function pickSignature(sigs, id) {
@@ -247,26 +258,25 @@ export const renameInBlocks = (blocks, sigs, id, to) => blocks.map((b) => {
   for (const k of ['text', 'rich', 'html', 'label']) if (out[k] != null) out[k] = renameSignatureTags(out[k], sigs, id, to);
   return out;
 });
+// A signature's own HTML, ready to place. A {% signature %} tag inside a signature comes out empty.
+const signatureHtml = (sig, t) => cleanRichHtml(sig.html, { link: t.link, paragraph: '0' }).replace(SIG_TAG, '');
 // Tags are only filled in between HTML tags, never inside an attribute such as href="…", where signature HTML
-// could end the attribute early. With asText the signature goes in as plain text (for the text version of the email).
-// A signature may name another one; three levels deep is plenty, and stops one that names itself.
-function applySignatureTags(html, t, asText = false, depth = 0) {
+// could end the attribute early.
+function applySignatureTags(html, t) {
   if (!String(html).includes('{%')) return html;
-  const fill = (part) => part.replace(SIG_TAG, (_, _q, name) => {
-    const list = Array.isArray(t.signatures) ? t.signatures : [];
+  const list = Array.isArray(t.signatures) ? t.signatures : [];
+  return outsideTags(html, (part) => part.replace(SIG_TAG, (_, _q, name) => {
     const sig = name ? findSignature(list, name) : pickSignature(list, 0);
-    if (!sig || depth >= 3) return '';
-    return applySignatureTags(asText ? stripHtml(cleanRichHtml(sig.html)) : cleanRichHtml(sig.html, { link: t.link, paragraph: '0' }), t, asText, depth + 1);
-  });
-  if (asText) return fill(String(html));
-  // Walk the tags with the same quote-aware scanner the cleaner uses, so a ">" inside an attribute is not a tag end.
-  return outsideTags(html, fill);
+    return sig ? signatureHtml(sig, t) : '';
+  }));
 }
+// A button label is plain text, so it takes the signature's words only.
+const labelText = (label, t) => stripHtml(applySignatureTags(esc(label).replace(/\{%[^{}]*%\}/g, (m) => m.replace(/&quot;/g, '"').replace(/&#39;/g, "'")), t));
 
 // Last line of defence for every link and image address in the finished email: a merged-in value must never
 // make a script or file link, even when it hides the scheme behind spaces, control characters or character codes.
 function neuterLinks(html) {
-  const bad = (v, attr) => {
+  const bad = (v, link) => {
     // Browsers read every digit, leading zeros included; anything out of range becomes a harmless space here.
     const code = (digits, base) => { const n = digits.length > 8 ? -1 : parseInt(digits, base); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' '; };
     const s = String(v).replace(/&#x0*([0-9a-f]+);?/gi, (_, n) => code(n, 16))
@@ -275,11 +285,20 @@ function neuterLinks(html) {
     const scheme = /^([a-z][a-z0-9+.-]*):/.exec(s)?.[1];
     if (!scheme) return false;
     // Only addresses an inbox should open. Inline images (data:, cid:) in pasted HTML are left alone.
-    return !(/href/i.test(attr) ? ['https', 'http', 'mailto', 'tel', 'sms'] : ['https', 'http', 'data', 'cid']).includes(scheme);
+    return !(link ? ['https', 'http', 'mailto', 'tel', 'sms'] : ['https', 'http', 'data', 'cid']).includes(scheme);
   };
-  return html
-    .replace(/([\s/"'](href|src)\s*=\s*)(["'])([\s\S]*?)\3/gi, (m, a, attr, q, v) => (bad(v, attr) ? `${a}${q}#${q}` : m))
-    .replace(/([\s/"'](href|src)\s*=\s*)([^\s"'>]+)/gi, (m, a, attr, v) => (bad(v, attr) ? `${a}"#"` : m));
+  let out = ''; let last = 0;
+  for (let m; (m = nextTag(html, last));) {
+    for (const a of m.attrs) {
+      const link = a.name === 'href' || a.name === 'xlink:href';
+      if (a.start < 0 || !(link || a.name === 'src') || !bad(a.value, link)) continue;
+      out += html.slice(last, a.start) + '"#"';
+      last = a.end;
+    }
+    out += html.slice(last, m.end);
+    last = m.end;
+  }
+  return out + html.slice(last);
 }
 
 function footerHtml(brand, t, marketing) {
@@ -324,6 +343,7 @@ export function buildEmail(brand, content, ctx, { marketing = true } = {}) {
       const a = `<center><p style="font-family:${t.font};font-size:12px;color:${t.muted};">${esc(brand.name)} · ${esc(brand.postal_address)}</p></center>`;
       html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, () => a + '</body>') : html + a;
     }
+    html = neuterLinks(html);
     text = stripHtml(html);
   } else {
     const logo = brand.logo_url
@@ -343,10 +363,9 @@ ${footerHtml(brand, t, marketing)}
 </body></html>`;
     html = renderTags(html, ctx);
     const foot = [brand.name, brand.postal_address, marketing ? `Unsubscribe: ${ctx.unsubscribe_url || ''}` : ''].filter(Boolean).join('\n');
-    text = renderTags(applySignatureTags(blocks.map((b) => blockText(b, t)).filter(Boolean).join('\n\n'), t, true), ctx, { escape: false }) + '\n\n--\n' + foot;
+    html = neuterLinks(html);
+    text = blocksText(neuterLinks(renderTags(applySignatureTags(blocks.map((b) => blockTextHtml(b, t)).join('\n\n'), t), ctx))) + '\n\n--\n' + foot;
   }
-  // Merged-in values must never turn a link into a script.
-  html = neuterLinks(html);
   return { subject, html, text };
 }
 

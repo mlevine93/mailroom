@@ -63,16 +63,8 @@ function cleanStyle(raw) {
   return out.join(';');
 }
 
-const ATTR = /([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=<`]+)))?/g;
-function attrsOf(s) {
-  const a = {};
-  ATTR.lastIndex = 0;
-  for (let m; (m = ATTR.exec(s));) a[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? '';
-  return a;
-}
-
-// Finds the next tag from position `from`, scanning one character at a time (no regex backtracking, so odd input
-// cannot stall the server). A quote only opens a value right after "=", the way browsers read attributes.
+// Finds the next tag from position `from` and reads its attributes the way a browser does. One pass, no backtracking.
+// attrs: [{ name, value, start, end }], where start and end mark the value as written, quotes included.
 export function nextTag(src, from) {
   for (let i = src.indexOf('<', from); i !== -1; i = src.indexOf('<', i + 1)) {
     let j = i + 1;
@@ -82,18 +74,32 @@ export function nextTag(src, from) {
     if (!m) continue;
     j += m[0].length;
     if (j < src.length && !/[\s/>]/.test(src[j])) continue;
-    const attrStart = j;
-    let quote = null;
-    let prev = '';
-    for (; j < src.length; j++) {
-      const c = src[j];
-      if (quote) { if (c === quote) { quote = null; prev = c; } continue; }
-      if (c === '>') break;
-      if ((c === '"' || c === "'") && prev === '=') quote = c;
-      if (!/\s/.test(c)) prev = c;
+    const attrs = [];
+    let selfClosing = false;
+    const skip = () => { while (j < src.length && /\s/.test(src[j])) j++; };
+    for (;;) {
+      while (j < src.length && /[\s/]/.test(src[j])) { selfClosing = src[j] === '/'; j++; }
+      if (j >= src.length) return null; // never closed: the rest is plain text
+      if (src[j] === '>') break;
+      selfClosing = false;
+      const nameAt = j++;
+      while (j < src.length && !/[\s/>=]/.test(src[j])) j++;
+      const name = src.slice(nameAt, j).toLowerCase();
+      skip();
+      if (src[j] !== '=') { attrs.push({ name, value: '', start: -1, end: -1 }); continue; }
+      j++; skip();
+      const start = j;
+      if (src[j] === '"' || src[j] === "'") {
+        const close = src.indexOf(src[j], j + 1);
+        if (close === -1) return null;
+        j = close + 1;
+        attrs.push({ name, value: src.slice(start + 1, close), start, end: j });
+      } else {
+        while (j < src.length && !/[\s>]/.test(src[j])) j++;
+        attrs.push({ name, value: src.slice(start, j), start, end: j });
+      }
     }
-    if (j >= src.length) return null; // never closed: the rest is plain text
-    return { index: i, end: j + 1, closing, name: m[0].toLowerCase(), attrs: src.slice(attrStart, j) };
+    return { index: i, end: j + 1, closing, name: m[0].toLowerCase(), attrs, selfClosing };
   }
   return null;
 }
@@ -105,8 +111,8 @@ export function cleanRichHtml(input, opts = {}) {
     .replace(/<!\[CDATA\[[\s\S]*?(\]\]>|$)/g, '')
     .replace(/<\?[\s\S]*?(\?>|$)/g, '')
     // href="{{ page|default:"https://…" }}" typed by hand: protect the inner quotes so they do not end the attribute.
-    .replace(/=(\s*)"([^"<>{}]*(?:\{\{[^{}<>]*\}\}[^"<>{}]*)+)"/g, (_, sp, v) => `=${sp}"${v.replace(/"/g, '&quot;')}"`)
-    .replace(/=(\s*)'([^'<>{}]*(?:\{\{[^{}<>]*\}\}[^'<>{}]*)+)'/g, (_, sp, v) => `=${sp}'${v.replace(/'/g, '&#39;')}'`);
+    .replace(/=(\s*)"([^"<>{}]*(?:\{(?:\{[^{}<>]*\}|%[^{}<>]*%)\}[^"<>{}]*)+)"/g, (_, sp, v) => `=${sp}"${v.replace(/"/g, '&quot;')}"`)
+    .replace(/=(\s*)'([^'<>{}]*(?:\{(?:\{[^{}<>]*\}|%[^{}<>]*%)\}[^'<>{}]*)+)'/g, (_, sp, v) => `=${sp}'${v.replace(/'/g, '&#39;')}'`);
   let out = '';
   const stack = [];
   let dropping = null; // name of the tag whose content we are skipping
@@ -119,12 +125,12 @@ export function cleanRichHtml(input, opts = {}) {
     const closing = m.closing;
     const name = m.name;
     if (dropping) {
-      if (name === dropping) dropDepth += closing ? -1 : (/\/\s*$/.test(m.attrs) ? 0 : 1);
+      if (name === dropping) dropDepth += closing ? -1 : (m.selfClosing ? 0 : 1);
       if (dropDepth <= 0) dropping = null;
       continue;
     }
     // A self-closing <svg/> has no content to skip.
-    if (DROP.has(name)) { if (!closing && !/\/\s*$/.test(m.attrs)) { dropping = name; dropDepth = 1; } continue; }
+    if (DROP.has(name)) { if (!closing && !m.selfClosing) { dropping = name; dropDepth = 1; } continue; }
     const tag = TAGS[name];
     if (!tag) continue; // unknown tag: unwrap it, keep its text
     if (closing) {
@@ -134,7 +140,8 @@ export function cleanRichHtml(input, opts = {}) {
       while (stack.length > at) out += `</${stack.pop()}>`;
       continue;
     }
-    const a = attrsOf(m.attrs);
+    const a = {};
+    for (const at of m.attrs) a[at.name] ??= at.value; // a repeated attribute is ignored, as browsers do
     let style = a.style ? cleanStyle(a.style) : '';
     if (name === 'font') {
       const extra = [];

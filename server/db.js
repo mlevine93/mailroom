@@ -2,7 +2,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanSigName } from '../web/richtext.js';
 
 // Each entry runs once, in order. Never edit an entry after release: add a new one.
 export const MIGRATIONS = [
@@ -165,17 +164,6 @@ export function openDb(file = ':memory:') {
       raw.exec('ROLLBACK');
       throw e;
     }
-  }
-  // Signature names saved before 2026-12-02 could hold character codes ("A &amp; B"). Tags are matched on plain names.
-  const sigs = raw.prepare('SELECT id, brand_id, name FROM signatures ORDER BY id').all();
-  for (const s of sigs) {
-    const base = cleanSigName(s.name) || 'Signature';
-    if (base === s.name) continue;
-    let name = base;
-    const taken = (n) => sigs.some((o) => o.id !== s.id && o.brand_id === s.brand_id && o.name.toLowerCase() === n.toLowerCase());
-    for (let n = 2; taken(name); n++) { const end = ` (${n})`; name = base.slice(0, 80 - end.length) + end; }
-    raw.prepare('UPDATE signatures SET name = ? WHERE id = ?').run(name, s.id);
-    s.name = name;
   }
   const cache = new Map();
   const stmt = (sql) => {

@@ -429,10 +429,6 @@ export function adminRoutes(r, app) {
             if (blocks !== e.blocks || html !== e.html) db.run(`UPDATE ${table} SET blocks = ?, html = ? WHERE id = ?`, blocks, html, e.id);
           }
         }
-        for (const o of db.all('SELECT id, html FROM signatures WHERE brand_id = ?', brand.id)) {
-          const html = renameSignatureTags(o.html, before, old.id, s.name);
-          if (html !== o.html) db.run('UPDATE signatures SET html = ? WHERE id = ?', html, o.id);
-        }
         for (const f of db.all('SELECT id, steps FROM flows WHERE brand_id = ?', brand.id)) {
           const steps = parse(f.steps, []);
           walkSteps(steps, (x) => { if (x.type === 'email') { x.blocks = renameInBlocks(x.blocks || [], before, old.id, s.name); x.html = renameSignatureTags(x.html, before, old.id, s.name); } });

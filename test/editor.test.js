@@ -496,47 +496,61 @@ test('review 3: only web, mail and phone links leave the building; spaced and si
   assert.match(b.text, /Pat x/);
 });
 
-test('review 3: signature names that only differ by character codes, nested references, accented names on import', async () => {
+test('review 3: accented signature names on import', async () => {
   const t = setup();
-  const addr = await new Promise((res) => t.inst.server.listen(0, '127.0.0.1', () => res(t.inst.server.address())));
-  let cookie = ''; let csrf = '';
-  const call = async (method, path, body) => {
-    const r = await fetch(`http://127.0.0.1:${addr.port}${path}`, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie, 'X-CSRF': csrf } : {}) }, body: body ? JSON.stringify(body) : undefined });
-    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
-    const json = await r.json().catch(() => null);
-    if (json?.csrf) csrf = json.csrf;
-    return { status: r.status, json };
-  };
-  try {
-    await call('POST', '/api/setup', { email: 'own@x.co', password: 'owner password 1', setup_token: 'code' });
-    const B = `/api/admin/b/${t.brandId}`;
-    const a = (await call('POST', `${B}/signatures`, { name: 'Old', html: '<p>INNER</p>' })).json.id;
-    const outer = (await call('POST', `${B}/signatures`, { name: 'Outer', html: '<p>{% signature "Old" %}</p>' })).json.id;
-    await call('PATCH', `${B}/signatures/${a}`, { name: 'New' });
-    assert.match((await call('POST', `${B}/render`, { content: { subject: 'S', blocks: [{ type: 'signature', signature_id: outer }] } })).json.html, /INNER/);
-    const file = JSON.parse(JSON.stringify(exportBrand(t.app, t.brandId)));
-    file.signatures = [{ id: 1, name: 'Équipe', html: '<p>a</p>' }, { id: 2, name: 'équipe', html: '<p>b</p>' }];
-    const r = importBrand(t.app, file);
-    assert.deepEqual(t.app.db.all('SELECT name FROM signatures WHERE brand_id = ? ORDER BY id', r.id).map((s) => s.name), ['Équipe', 'équipe (2)']);
-  } finally { t.inst.server.close(); }
+  const file = JSON.parse(JSON.stringify(exportBrand(t.app, t.brandId)));
+  file.signatures = [{ id: 1, name: 'Équipe', html: '<p>a</p>' }, { id: 2, name: 'équipe', html: '<p>b</p>' }];
+  const r = importBrand(t.app, file);
+  assert.deepEqual(t.app.db.all('SELECT name FROM signatures WHERE brand_id = ? ORDER BY id', r.id).map((s) => s.name), ['Équipe', 'équipe (2)']);
 });
 
-test('review 3 follow-up: stored coded names are made plain at start, nested signatures everywhere, slash before href', async () => {
-  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mailroom-test-'));
-  const file = path.join(dir, 'm.db');
-  let db = openDb(file);
-  const brand = db.insert(`INSERT INTO brands(slug, name, public_key, created_at) VALUES('a','A','pk',1)`);
-  for (const n of ['A & B', 'A &amp; B', 'Pat &lt;CEO&gt;', 'Plain']) db.run(`INSERT INTO signatures(brand_id, name, created_at, updated_at) VALUES(?,?,1,1)`, brand, n);
-  db.close(); db = openDb(file);
-  assert.deepEqual(db.all('SELECT name FROM signatures ORDER BY id').map((s) => s.name), ['A & B', 'A & B (2)', 'Pat <CEO>', 'Plain']);
-  db.close(); fs.rmSync(dir, { recursive: true, force: true });
-
+test('review 3 follow-up: signatures inside signatures come out empty, slash before href', () => {
   const signatures = [{ id: 1, name: 'Outer', html: '<p>OUT {% signature "Inner & co" %}</p>', is_default: true }, { id: 2, name: 'Inner & co', html: '<p>IN</p>' }, { id: 3, name: 'Loop', html: '<p>L{% signature "Loop" %}</p>' }];
   const b = brandRow({}, { signatures });
   const r = buildEmail(b, { subject: 'S', blocks: [{ type: 'text', rich: '<p>{% signature %}</p>' }, { type: 'button', label: '{% signature "Outer" %}', url: 'https://x.test' }, { type: 'signature' }, { type: 'text', text: '{% signature "Loop" %}' }] }, ctxFor(b));
-  assert.equal((r.html.match(/\bIN\b/g) || []).length, 3); assert.equal((r.text.match(/\bIN\b/g) || []).length, 3);
+  assert.equal((r.html.match(/\bOUT\b/g) || []).length, 3); assert.equal((r.text.match(/\bOUT\b/g) || []).length, 3);
+  assert.ok(!/\bIN\b/.test(r.html + r.text));
   assert.ok(!/\{%/.test(r.html + r.text));
   const h = buildEmail(b, { subject: 'S', mode: 'html', html: '<a/href="file:///x">a</a><a title="t"href=file:///y>b</a>' }, ctxFor(b)).html;
   assert.ok(!h.includes('file:'), h);
+});
+
+// Fourth review (after 3c9f378).
+test('review 4: the link check reads real attributes only', () => {
+  const brand = brandRow();
+  const H = (html) => buildEmail(brand, { subject: 'S', mode: 'html', html }, ctxFor(brand), { marketing: false });
+  for (const same of ['<a href="https://example.org/href=invoice:123">x</a>', '<p>copy href="file:x" and src=foo:bar here</p>', '<a title="a href=file:x" href="https://x.test">x</a>', '<a data-href="file:x" href="https://x.test">x</a>']) assert.equal(H(same).html, same);
+  assert.equal(H('<a title="see href=" href="javascript:alert(1)">x</a>').html, '<a title="see href=" href="#">x</a>');
+  assert.equal(H("<a title='>' href='file:///x' rel=y>x</a><a href=file:z>q</a><svg><a xlink:href=\"javascript:x\">s</a></svg>").html, "<a title='>' href=\"#\" rel=y>x</a><a href=\"#\">q</a><svg><a xlink:href=\"#\">s</a></svg>");
+  assert.equal(H('<a ="> <b href="javascript:x">y</b>').html, '<a ="> <b href="#">y</b>');
+  const t0 = Date.now(); H('<a href="x" '.repeat(20000)); H('<a b=\''.repeat(20000)); cleanRichHtml("='{% a ".repeat(25000));
+  assert.ok(Date.now() - t0 < 1500);
+});
+
+test('review 4: the plain-text version carries no blocked link, and headings merge before they are capitalised', () => {
+  const brand = brandRow({}, { signatures: [{ id: 1, name: 'Sig', html: '<p>Pat & co</p>', is_default: true }] });
+  const bad = "{{ p|default:'file:///x' }}";
+  const r = buildEmail(brand, { subject: 'S', blocks: [
+    { type: 'heading', text: 'hi {% signature "Sig" %} **{{ email }}**' }, { type: 'button', label: 'Go', url: bad }, { type: 'button', label: 'Fine', url: 'https://x.test/a_(b)?c=1&d=2' },
+    { type: 'text', rich: `<p><a href="${bad}">r</a></p>` }, { type: 'text', text: `[m](${bad.replace(/ /g, '')}) and *it* {{ first_name }}` }, { type: 'html', html: `<a href='${bad.replace(/'/g, '&#39;')}'>h</a>{% if first_name == 'Ann' %}<p>yes</p>` }, { type: 'text', text: '{% endif %}end' },
+  ] }, ctxFor(brand));
+  assert.ok(!(r.text + r.html).includes('file:'), r.text);
+  assert.match(r.text, /^HI\s+PAT & CO\s+A@B\.CO\n/);
+  assert.match(r.text, /\nGo: #\n\nFine: https:\/\/x\.test\/a_\(b\)\?c=1&d=2\n\nr \(#\)\n\nm \(#\) and it Ann\n/);
+  assert.match(r.text, /yes/); assert.match(r.text, /end/);
+  assert.ok(!/[\u0001-\u0003]/.test(r.text));
+  assert.equal(buildEmail(brand, { subject: 'S', mode: 'html', html: '<a href="file:///x">x</a>' }, ctxFor(brand), { marketing: false }).text, 'x (#)');
+});
+
+test('review 4: import suffixes never take a later name; conditions and fallbacks inside quoted links', () => {
+  const t = setup();
+  const file = JSON.parse(JSON.stringify(exportBrand(t.app, t.brandId)));
+  file.signatures = ['Owner', 'owner', 'owner (2)'].map((name, i) => ({ id: i + 1, name, html: '<p>x</p>' }));
+  const r = importBrand(t.app, file);
+  assert.deepEqual(t.app.db.all('SELECT name FROM signatures WHERE brand_id = ? ORDER BY id', r.id).map((s) => s.name), ['Owner', 'owner (3)', 'owner (2)']);
+  for (const q of ['"', "'"]) {
+    const rich = `<a href=Qhttps://e.org/{% if props.a == QxQ %}a{% else %}b{% endif %}?q={{ p|default:QzQ }}Q>x</a>`.replace(/Q/g, q);
+    const out = (a) => buildEmail(brandRow(), { subject: 'S', blocks: cleanBlocks([{ type: 'text', rich }]) }, contextFor(brandRow(), { email: 'a@b.co', props: { a } }, {})).html;
+    assert.match(out('x'), /href="https:\/\/e\.org\/a\?q=z"/); assert.match(out('y'), /href="https:\/\/e\.org\/b\?q=z"/);
+  }
 });
