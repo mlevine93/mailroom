@@ -176,7 +176,8 @@ test('backup pages are for the owner only; health shows when the last backup was
     assert.equal((await owner.call('POST', '/api/admin/backups', {})).status, 409, 'two in the same second');
 
     const status = await owner.call('GET', '/api/admin/backups');
-    assert.deepEqual(Object.keys(status.body).sort(), ['backups', 'daily', 'keep', 'last_error']);
+    assert.deepEqual(Object.keys(status.body).sort(), ['backups', 'daily', 'keep', 'last_error', 'link']);
+    assert.equal(status.body.link, null);
     assert.equal(status.body.last_error, null);
     health = await (await fetch(base + '/api/health')).json();
     assert.equal(health.last_backup, made.body.backup.at);
@@ -223,3 +224,104 @@ test('a folder with a backup name but no completion mark is not a backup, and a 
     assert.ok(fs.existsSync(path.join(root, 'backup-2026-01-01-00-00-00.1-aa.partial')), 'a working folder in use is not deleted');
   } finally { await t.close(); }
 });
+
+test('the backup link: given once, kept only as a hash, works without signing in, and stops when cancelled or replaced', async () => {
+  const t = setup();
+  try {
+    for (let i = 0; i < 12; i++) t.person(`p${i}@example.com`);
+    const { client, base } = await t.http();
+    const owner = client();
+    await owner.call('POST', '/api/setup', { email: 'owner@example.com', password: 'a long password', setup_token: 'setup-code' });
+    t.app.db.run(`INSERT INTO users(email, pass_hash, name, role, all_brands, created_at) VALUES('helper@example.com', ?, 'Helper', 'member', 1, ?)`, hashPassword('another long password'), t.now());
+    const helper = client();
+    await helper.call('POST', '/api/login', { email: 'helper@example.com', password: 'another long password' });
+    const stranger = client();
+    for (const m of ['POST', 'DELETE']) {
+      assert.equal((await stranger.call(m, '/api/admin/backups/link', m === 'POST' ? {} : undefined)).status, 401, `${m} signed out`);
+      assert.equal((await helper.call(m, '/api/admin/backups/link', m === 'POST' ? {} : undefined)).status, 403, `${m} as a team member`);
+    }
+    assert.equal(t.app.db.get('SELECT COUNT(*) AS n FROM settings').n, 0, 'a refused request made no link');
+
+    const made = await owner.call('POST', '/api/admin/backups/link', {});
+    assert.equal(made.status, 200);
+    assert.deepEqual(Object.keys(made.body).sort(), ['created_at', 'url']);
+    const m = /^https:\/\/mail\.example\.test\/backup\/latest\.tar\.gz#([A-Za-z0-9_-]{43})$/.exec(made.body.url);
+    assert.ok(m, 'the address holds a 32-byte secret part');
+    const token = m[1];
+    const get = (tok) => fetch(`${base}/backup/latest.tar.gz`, tok ? { headers: { authorization: `Bearer ${tok}` } } : {});
+    const link = (tok) => tok;
+
+    // Only a hash is stored, and the address cannot be read again.
+    const stored = t.app.db.get(`SELECT value FROM settings WHERE key = 'backup_link'`).value;
+    assert.ok(!stored.includes(token));
+    assert.match(JSON.parse(stored).hash, /^[0-9a-f]{64}$/);
+    let status = (await owner.call('GET', '/api/admin/backups')).body;
+    assert.deepEqual(Object.keys(status.link).sort(), ['created_at', 'last_used_at']);
+    assert.equal(status.link.last_used_at, null);
+    assert.ok(!JSON.stringify(status).includes(token));
+
+    // No backup yet, a wrong link and an unknown address all answer the same way.
+    const unknown = await fetch(base + '/no-such-page');
+    const none = await get(link(token));
+    const wrong = await get(link('x'.repeat(43)));
+    assert.deepEqual([none.status, wrong.status], [404, 404]);
+    const body = await unknown.text();
+    assert.equal(await none.text(), body);
+    assert.equal(await wrong.text(), body);
+
+    const backup = (await owner.call('POST', '/api/admin/backups', {})).body.backup;
+    t.advance(60e3);
+    const r = await get(link(token));
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'application/gzip');
+    assert.match(r.headers.get('cache-control'), /no-store/);
+    assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(r.headers.get('x-robots-tag'), 'noindex');
+    assert.equal(r.headers.get('content-disposition'), `attachment; filename="ownyouremail-${backup.name}.tar.gz"`);
+    const files = untar(zlib.gunzipSync(Buffer.from(await r.arrayBuffer())));
+    const dbFile = path.join(t.dataDir, 'from-link.db');
+    fs.writeFileSync(dbFile, files[`${backup.name}/mailroom.db`]);
+    const copy = new DatabaseSync(dbFile, { readOnly: true });
+    try {
+      assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM profiles').get().n, 12);
+    } finally { copy.close(); }
+    assert.throws(() => copy2(dbFile), /none/, 'the backup itself does not carry the link');
+    status = (await owner.call('GET', '/api/admin/backups')).body;
+    assert.equal(status.link.last_used_at, new Date(t.now()).toISOString());
+    assert.equal((await get('')).status, 404, 'no header, no download');
+    assert.equal((await fetch(`${base}/backup/${token}/latest.tar.gz`)).status, 404, 'the secret is not accepted in the address');
+    // A damaged record on file must not let the fixed stand-in value through.
+    const saved = t.app.db.get(`SELECT value FROM settings WHERE key = 'backup_link'`).value;
+    t.app.db.run(`UPDATE settings SET value = ? WHERE key = 'backup_link'`, JSON.stringify({ hash: 'broken', created_at: 1, last_used_at: null }));
+    assert.equal((await get('no backup link has been made')).status, 404);
+    t.app.db.run(`UPDATE settings SET value = ? WHERE key = 'backup_link'`, saved);
+    assert.ok(!t.logs.some((l) => l.includes(token)), 'the secret part is never logged');
+    t.advance(3601e3); // a fresh hour for the limit on tries
+
+    // Replacing stops the old address; cancelling stops the new one.
+    const again = await owner.call('POST', '/api/admin/backups/link', {});
+    const token2 = again.body.url.split('#')[1];
+    assert.notEqual(token2, token);
+    assert.equal((await get(link(token))).status, 404, 'the replaced link is dead');
+    assert.equal((await get(link(token2))).status, 200);
+    assert.equal((await owner.call('DELETE', '/api/admin/backups/link')).status, 200);
+    assert.equal((await get(link(token2))).status, 404, 'the cancelled link is dead');
+    assert.equal((await owner.call('GET', '/api/admin/backups')).body.link, null);
+  } finally { await t.close(); }
+});
+
+test('the backup link is limited to 6 tries an hour from one address', async () => {
+  const t = setup();
+  try {
+    const { base } = await t.http();
+    const codes = [];
+    for (let i = 0; i < 7; i++) codes.push((await fetch(`${base}/backup/latest.tar.gz`, { headers: { authorization: `Bearer ${'y'.repeat(43)}` } })).status);
+    assert.deepEqual(codes, [404, 404, 404, 404, 404, 404, 429]);
+  } finally { await t.close(); }
+});
+
+function copy2(file) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try { const n = db.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = 'backup_link'").get().n; if (n === 0) throw new Error('none'); } finally { db.close(); }
+}

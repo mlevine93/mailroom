@@ -231,7 +231,7 @@ export function createApp(cfg, overrides = {}) {
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       const status = e instanceof HttpError || Number.isInteger(e.status) ? e.status : 500;
-      if (status >= 500) app.log('request failed', req.method, (() => { try { return new URL(req.url, 'http://x').pathname; } catch { return '[bad path]'; } })().replace(/\/(api\/invite|api\/v1\/forms|u|t\/o|t\/c|f)\/[^/]+/, '/$1/[hidden]'), e.stack || e.message);
+      if (status >= 500) app.log('request failed', req.method, (() => { try { return new URL(req.url, 'http://x').pathname; } catch { return '[bad path]'; } })().replace(/\/(api\/invite|api\/v1\/forms|backup|u|t\/o|t\/c|f)\/[^/]+/, '/$1/[hidden]'), e.stack || e.message);
       if (!res.headersSent) sendJson(res, status, { error: status >= 500 ? 'Something went wrong on our side.' : e.message });
       else res.end();
     });

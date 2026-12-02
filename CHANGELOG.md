@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 (2026-12-02)
+
+**New**
+- Backup link. The owner can create one secret, shown once, that downloads the newest backup without signing in, for a scheduled job on their own computer. The job sends it as an `Authorization: Bearer` header to `/backup/latest.tar.gz`, so it never appears in an address or a request log. Only its hash is stored, and backups never carry it.
+- A Backups card on the Logins page (owner only): last backup, the list with sizes, the last error, "Back up now", "Download newest" and the backup link.
+
+**Changed**
+- The database gains a small `settings` table. As with every update, an older copy of the app will refuse to open the upgraded database.
+
 ## 0.3.0 (2026-12-02)
 
 **New**

@@ -174,6 +174,9 @@ export const MIGRATIONS = [
   CREATE TABLE sms_inbound(
     brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE, sid TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(brand_id, sid));
   `,
+  `
+  CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `,
 ];
 
 export function openDb(file = ':memory:') {

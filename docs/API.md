@@ -75,12 +75,16 @@ Requests over 256 KB are refused.
 
 ## Health and backups
 
-`GET /api/health` needs no key. It answers `{ "ok": true, "version": "0.3.0", "worker": "ok", "last_backup": "2026-12-02T15:00:00.000Z" }`. `last_backup` is the time of the newest automatic or on-demand backup, or `null` if there is none. Status 503 means the background worker has stalled.
+`GET /api/health` needs no key. It answers `{ "ok": true, "version": "0.3.1", "worker": "ok", "last_backup": "2026-12-02T15:00:00.000Z" }`. `last_backup` is the time of the newest automatic or on-demand backup, or `null` if there is none. Status 503 means the background worker has stalled.
 
 The backup calls below are not part of the website API. They need the owner to be signed in to the app in the same browser (the session cookie), not a brand key. A team member gets 403.
 
 | Call | What it does |
 |---|---|
-| `GET /api/admin/backups` | `{ "daily": true, "keep": 7, "last_error": null, "backups": [{ "name": "backup-2026-12-02-15-00-00", "at": "2026-12-02T15:00:00.000Z", "size": 1234567 }] }`, newest first. `size` is in bytes. `last_error` is `{ "at", "message" }` when the last attempt failed |
+| `GET /api/admin/backups` | `{ "daily": true, "keep": 7, "last_error": null, "link": null, "backups": [{ "name": "backup-2026-12-02-15-00-00", "at": "2026-12-02T15:00:00.000Z", "size": 1234567 }] }`, newest first. `size` is in bytes. `link` is `{ "created_at", "last_used_at" }` when a backup link exists. `last_error` is `{ "at", "message" }` when the last attempt failed |
 | `POST /api/admin/backups` | Takes a backup now. Sends the app's `X-CSRF` header like every signed-in change. Answers the same as the list, plus `"backup": { "name", "at", "people" }`. 409 if one was taken in the same second. 12 an hour |
 | `GET /api/admin/backups/latest.tar.gz` | The newest backup as one file: the database copy, `secret.key` and `uploads/`, inside a folder named after the backup. 404 if there is none. 12 an hour. Keep the file private |
+| `POST /api/admin/backups/link` | Makes the backup link, replacing any older one. Sends `X-CSRF`. Answers `{ "url": "https://your-address/backup/latest.tar.gz#<secret>", "created_at": "..." }`. The address is given only in this answer; only its SHA-256 hash is stored. 12 an hour |
+| `DELETE /api/admin/backups/link` | Cancels the backup link. Answers `{ "ok": true }` |
+
+`GET /backup/latest.tar.gz` with the header `Authorization: Bearer <secret>` needs no sign-in: the secret is the permission, and it travels in a header so it is not written to request logs. It answers the same file as the owner's download. A wrong, replaced, cancelled or missing secret answers 404, the same as an unknown address. Limit: 6 tries an hour per address.

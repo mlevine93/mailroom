@@ -10,6 +10,7 @@ import { sha } from './crypto.js';
 import { upsertProfile, addToList, trackEvent, unsubscribe, resubscribe, suppress, smsUnsubscribe, smsResubscribe, profilesByPhone, smsOptOutNumber, normEmail } from './audience.js';
 import { smsSettings, twilioSignatureOk, isStop, isStart, isHelp, normPhone, DEAD_NUMBER_CODES } from './sms.js';
 import { esc, themeOf } from './render.js';
+import { backupLinkMatches, sendNewestBackup, markBackupLinkUsed } from './backup.js';
 
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Max-Age': '86400' };
@@ -189,6 +190,21 @@ export function publicRoutes(r, app) {
     if (!LANDING_SHOTS.includes(name)) fail(404, 'Not found.');
     return landingFile(res, path.join(repoRoot, 'site', 'shots', name), 'image/jpeg', 'public, max-age=3600');
   }, { public: true, limit: [3000, 60e3] });
+
+  // ---- the backup link: the newest backup, for a scheduled job on the owner's own computer ----
+  // A wrong, old or cancelled link answers exactly like an address that does not exist.
+  // The secret comes in the Authorization header, so it never appears in an address or a request log.
+  r.get('/backup/latest.tar.gz', async ({ req, res }) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Robots-Tag', 'noindex');
+    const m = /^Bearer ([A-Za-z0-9_-]{20,200})$/.exec(String(req.headers.authorization || ''));
+    const hash = backupLinkMatches(app, m ? m[1] : '');
+    if (!hash) fail(404, 'Not found.');
+    const sent = await sendNewestBackup(app, res);
+    if (sent === 'none') fail(404, 'Not found.');
+    if (sent === 'sent') { markBackupLinkUsed(app, hash); app.log('backup fetched with the backup link'); }
+    return null;
+  }, { public: true, limit: [6, 3600e3] });
 
   // ---- images uploaded in the editor ----
   r.get('/i/:file', ({ params, res }) => {

@@ -18,7 +18,7 @@ import { checkDomain } from './dns-check.js';
 import { RECIPES } from './recipes.js';
 import { exportBrand, importBrand } from './portable.js';
 import { canSeeBrand, grantBrand } from './accounts.js';
-import { backupsDir, listBackups, runBackup, backupKeep, streamTarGz } from './backup.js';
+import { backupsDir, listBackups, runBackup, backupKeep, sendNewestBackup, backupLinkInfo, createBackupLink, cancelBackupLink } from './backup.js';
 
 const DAY = 86400e3;
 const REENTRY = ['once', 'one_at_a_time', 'always'];
@@ -804,6 +804,7 @@ export function adminRoutes(r, app) {
     daily: app.cfg.backupDaily === true, keep: backupKeep(app.cfg),
     last_error: app.backupError ? { at: new Date(app.backupError.at).toISOString(), message: app.backupError.message } : null,
     backups: app.cfg.dataDir ? backupRows() : [],
+    link: backupLinkInfo(app),
   });
   r.get(`${A}/backups`, () => backupStatus(), { owner: true });
   r.post(`${A}/backups`, () => {
@@ -813,18 +814,11 @@ export function adminRoutes(r, app) {
   }, { owner: true, limit: [12, 3600e3] });
   // The newest backup as one .tar.gz file: the database copy, secret.key and uploads. Streamed, never cached.
   r.get(`${A}/backups/latest.tar.gz`, async ({ res }) => {
-    const newest = app.cfg.dataDir ? listBackups(backupsDir(app.cfg))[0] : null;
-    if (!newest) fail(404, 'There is no backup yet. Take one first.');
-    // While it is being read, a newer backup must not clear it away.
-    const reading = (app._backupReading ||= new Map());
-    reading.set(newest.name, (reading.get(newest.name) || 0) + 1);
-    res.writeHead(200, {
-      'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="ownyouremail-${newest.name}.tar.gz"`,
-      'Cache-Control': 'no-store, private', Pragma: 'no-cache',
-    });
-    try { await streamTarGz(path.join(backupsDir(app.cfg), newest.name), res, newest.name); app.log('backup downloaded', newest.name); }
-    catch (e) { app.log('backup download cut short', e.message); res.destroy(); }
-    finally { const n = reading.get(newest.name) - 1; if (n > 0) reading.set(newest.name, n); else reading.delete(newest.name); }
+    if ((await sendNewestBackup(app, res)) === 'none') fail(404, 'There is no backup yet. Take one first.');
     return null;
   }, { owner: true, limit: [12, 3600e3] });
+  // The backup link: one private address a scheduled job can use to fetch the newest backup without signing in.
+  // The address is given once, here. Making a new one stops the old one.
+  r.post(`${A}/backups/link`, () => { const made = createBackupLink(app); app.log('backup link created'); return made; }, { owner: true, limit: [12, 3600e3] });
+  r.delete(`${A}/backups/link`, () => { cancelBackupLink(app); app.log('backup link cancelled'); return { ok: true }; }, { owner: true });
 }

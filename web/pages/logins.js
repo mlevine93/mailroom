@@ -1,4 +1,4 @@
-import { h, fill, api, state, toast, act, modal, confirmBox, field, input, pill, pagehead, empty, day, ago, copy, icon } from '../ui.js';
+import { h, fill, api, state, toast, act, modal, confirmBox, field, input, pill, pagehead, empty, day, ago, when, copy, icon } from '../ui.js';
 import { rerender } from '../app.js';
 
 // Pick "every brand" or a list of them. Returns the element and a getter.
@@ -24,12 +24,56 @@ function showLink(title, text, url) {
   });
 }
 
+const fileSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+
+// Backups: the daily copies the app keeps, and the private link a scheduled job can use to fetch the newest one.
+function backupsCard(b) {
+  const newest = b.backups[0];
+  const showBackupLink = (url) => modal({
+    title: 'Your backup link',
+    body: h('div', { class: 'stack' },
+      h('p', {}, 'This link downloads the newest backup without signing in. Use it in a scheduled job on your own computer. The part after # is the secret: the job sends it as an "Authorization: Bearer" header to the address before the #. The install guide has a ready-made example.'),
+      h('pre', { class: 'snip', id: 'backup-link-value' }, url),
+      h('div', { class: 'note' }, 'Anyone with this link can download your whole list and its keys. It is shown once: when you close this box it cannot be shown again. Store it somewhere private, never in an email or a chat.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'copy-backup-link', type: 'button', onclick: act(async () => { await navigator.clipboard.writeText(url); toast('Copied.'); }) }, icon('copy'), 'Copy link'))),
+    onClose: rerender,
+  });
+  const makeLink = act(async () => {
+    if (b.link && !(await confirmBox('Replace the backup link?', 'The current link stops working straight away. Anything that uses it will need the new one.', { label: 'Replace link', danger: true }))) return;
+    const r = await api('POST', '/api/admin/backups/link', {});
+    showBackupLink(r.url);
+  });
+  return h('div', { class: 'card stack' },
+    h('div', { class: 'row' },
+      h('div', { class: 'grow' }, h('h2', {}, 'Backups'),
+        h('p', { class: 'muted', style: { margin: 0 } }, newest ? `Last backup ${ago(new Date(newest.at).getTime())}. ` : 'No backup yet. ',
+          b.daily ? `One is taken every day and the newest ${b.keep} are kept.` : 'Daily backups are switched off on this copy.')),
+      newest ? h('a', { class: 'btn', href: '/api/admin/backups/latest.tar.gz', download: '' }, 'Download newest') : null,
+      h('button', { class: 'btn', type: 'button', onclick: act(async () => { await api('POST', '/api/admin/backups', {}); toast('Backup taken.'); rerender(); }) }, 'Back up now')),
+    b.last_error ? h('div', { class: 'note bad' }, `The last backup failed (${when(new Date(b.last_error.at).getTime())}): ${b.last_error.message}`) : null,
+    b.backups.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Taken', 'Size'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, b.backups.map((x) => h('tr', {}, h('td', {}, when(new Date(x.at).getTime())), h('td', {}, fileSize(x.size)))))) : null,
+    h('small', {}, 'These copies sit on the same disk as the live data. Keep one somewhere else too. A backup holds every brand\'s people and the saved sending keys, so treat the file as private.'),
+    h('div', { class: 'row', style: { borderTop: '1px solid var(--line)', paddingTop: '14px' } },
+      h('div', { class: 'grow' }, h('h3', { style: { margin: 0 } }, 'Backup link'),
+        h('small', {}, b.link
+          ? `Created ${when(new Date(b.link.created_at).getTime())}, ${b.link.last_used_at ? 'last used ' + when(new Date(b.link.last_used_at).getTime()) : 'not used yet'}.`
+          : 'A private address that lets a scheduled job on your computer fetch the newest backup every day.')),
+      b.link ? [
+        h('button', { class: 'btn small', type: 'button', id: 'replace-backup-link', onclick: makeLink }, 'Replace link'), ' ',
+        h('button', { class: 'btn small danger', type: 'button', id: 'cancel-backup-link', onclick: act(async () => {
+          if (!(await confirmBox('Cancel the backup link?', 'The link stops working straight away. Your backups themselves are not touched.', { label: 'Cancel link', danger: true }))) return;
+          await api('DELETE', '/api/admin/backups/link'); toast('Link cancelled.'); rerender();
+        }) }, 'Cancel link')]
+        : h('button', { class: 'btn primary', type: 'button', id: 'create-backup-link', onclick: makeLink }, 'Create backup link')));
+}
+
 const accessText = (u) => (u.role === 'owner' || u.all_brands ? 'Every brand'
   : u.brands.length ? u.brands.map((id) => state.brands.find((b) => b.id === id)?.name).filter(Boolean).join(', ') : 'No brands yet');
 
 export async function loginsPage() {
   if (state.role !== 'owner') return h('div', { class: 'card' }, empty('Only the owner manages logins', 'Ask the owner if you need access to another brand.'));
-  const d = await api('GET', '/api/admin/users');
+  const [d, backups] = await Promise.all([api('GET', '/api/admin/users'), api('GET', '/api/admin/backups').catch(() => null)]);
 
   const invite = () => {
     let name = '';
@@ -85,7 +129,8 @@ export async function loginsPage() {
       h('ul', { class: 'plain' }, d.invites.map((i) => h('li', { class: 'row', style: { padding: '6px 0' } },
         h('span', { class: 'grow' }, i.kind === 'reset' ? `New-password link for ${i.name || 'a member'}` : `Invite for ${i.name || 'someone'}`, h('small', {}, ` · runs out ${ago(i.expires_at)}`)),
         h('button', { class: 'btn small', onclick: act(async () => { await api('DELETE', `/api/admin/invites/${i.id}`); rerender(); }) }, 'Cancel link')))),
-      h('small', {}, 'For safety a link is only shown once. If one was lost, cancel it and make a new one.')) : null);
+      h('small', {}, 'For safety a link is only shown once. If one was lost, cancel it and make a new one.')) : null,
+    backups ? backupsCard(backups) : null);
 }
 
 // The page someone lands on from an invite or new-password link. Works whether or not they are signed in.

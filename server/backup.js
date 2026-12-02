@@ -46,6 +46,9 @@ export function takeBackup({ vacuumInto, dataDir, root, now = Date.now() }) {
   try {
     // VACUUM INTO writes one complete file, including changes still sitting in the write-ahead log.
     vacuumInto(path.join(tmp, 'mailroom.db'));
+    // The copy must not carry the backup link: restoring an old backup would otherwise bring a cancelled link back to life.
+    const strip = new DatabaseSync(path.join(tmp, 'mailroom.db'));
+    try { strip.prepare("DELETE FROM settings WHERE key = 'backup_link'").run(); } catch { /* an older database has no settings table */ } finally { strip.close(); }
     const key = path.join(dataDir, 'secret.key');
     const hasKey = fs.existsSync(key);
     if (hasKey) fs.copyFileSync(key, path.join(tmp, 'secret.key'));
@@ -182,3 +185,61 @@ async function* tarChunks(dir, top) {
 
 // Streams `dir` as a gzipped tar into `out` (an HTTP response or a file). Entries sit under one top folder named after the backup.
 export const streamTarGz = (dir, out, top = path.basename(dir)) => pipeline(Readable.from(tarChunks(dir, top), { objectMode: false }), zlib.createGzip({ level: 6 }), out);
+
+// ---- sending the newest backup as one file (used by the signed-in download and by the backup link) ----
+// Answers 'none' when there is no finished backup (nothing has been sent), 'sent' after a complete download, 'cut' when it broke off partway.
+export async function sendNewestBackup(app, res, headers = {}) {
+  const newest = app.cfg.dataDir ? listBackups(backupsDir(app.cfg))[0] : null;
+  if (!newest) return 'none';
+  // While it is being read, a newer backup must not clear it away.
+  const reading = (app._backupReading ||= new Map());
+  reading.set(newest.name, (reading.get(newest.name) || 0) + 1);
+  res.writeHead(200, {
+    'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="ownyouremail-${newest.name}.tar.gz"`,
+    'Cache-Control': 'no-store, private', Pragma: 'no-cache', ...headers,
+  });
+  let result = 'sent';
+  try { await streamTarGz(path.join(backupsDir(app.cfg), newest.name), res, newest.name); app.log('backup downloaded', newest.name); }
+  catch (e) { result = 'cut'; app.log('backup download cut short', e.message); res.destroy(); }
+  finally { const n = reading.get(newest.name) - 1; if (n > 0) reading.set(newest.name, n); else reading.delete(newest.name); }
+  return result;
+}
+
+// ---- the backup link: one secret that downloads the newest backup without signing in ----
+// The secret travels in a request header, never in the address, so it does not end up in a host's request logs.
+// Only a hash of the link's secret part is kept, so the address cannot be read back out of the database or out of a backup.
+const LINK_KEY = 'backup_link';
+const sha = (v) => crypto.createHash('sha256').update(String(v)).digest();
+const NO_LINK = sha('no backup link has been made');
+
+function linkRow(app) {
+  const row = app.db.get('SELECT value FROM settings WHERE key = ?', LINK_KEY);
+  if (!row) return null;
+  try { const v = JSON.parse(row.value); return v && typeof v.hash === 'string' ? v : null; } catch { return null; }
+}
+const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
+export function backupLinkInfo(app) {
+  const v = linkRow(app);
+  return v ? { created_at: iso(v.created_at), last_used_at: iso(v.last_used_at) } : null;
+}
+// Makes a new link and replaces any older one. The full address exists only in the value returned here.
+export function createBackupLink(app) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const created = app.now();
+  app.db.run('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', LINK_KEY, JSON.stringify({ hash: sha(token).toString('hex'), created_at: created, last_used_at: null }));
+  // The part after # is the secret. Browsers and well-behaved tools never send a # part to the server.
+  return { url: `${app.cfg.publicUrl}/backup/latest.tar.gz#${token}`, created_at: iso(created) };
+}
+export function cancelBackupLink(app) { app.db.run('DELETE FROM settings WHERE key = ?', LINK_KEY); }
+// The stored hash when the secret is the current link's, otherwise null. A missing link is compared against a fixed value, so every wrong guess takes the same path.
+export function backupLinkMatches(app, token) {
+  const v = linkRow(app);
+  const valid = !!v && /^[0-9a-f]{64}$/.test(v.hash);
+  const same = crypto.timingSafeEqual(sha(token), valid ? Buffer.from(v.hash, 'hex') : NO_LINK);
+  return same && valid ? v.hash : null;
+}
+// Only the link that authorized the download is marked: one replaced meanwhile keeps its own record.
+export function markBackupLinkUsed(app, hash) {
+  const v = linkRow(app);
+  if (v && v.hash === hash) app.db.run('UPDATE settings SET value = ? WHERE key = ?', JSON.stringify({ ...v, last_used_at: app.now() }), LINK_KEY);
+}
