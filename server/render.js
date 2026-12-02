@@ -200,29 +200,28 @@ export function cleanBlocks(blocks) {
 }
 
 // The same block as blockHtml, shaped for the plain-text version. It is merged and link-checked as HTML and only then
-// turned into text, so both versions say the same thing. \u0001…\u0002 marks a heading, \u0003…\u0003 a button address.
+// turned into text, so both versions say the same thing. \u0003…\u0003 marks a button address.
+// A heading is capitalised here, before the merge, so tags and the values they bring in keep their own case.
 function blockTextHtml(b, t) {
   switch (b?.type) {
-    case 'heading': return `<p>\u0001${markdown(b.text, t.link)}\u0002</p>`;
+    case 'heading': return markdown(b.text, t.link).split(/(\{\{[^{}]*\}\}|\{%[^{}]*%\}|<[^>]*>|&[a-z#0-9]+;)/i).map((p, i) => (i % 2 ? p : p.toUpperCase())).join('');
     case 'button': return `<p>${esc(labelText(b.label || 'Open', t))}: <a href="${esc(safeUrl(b.url))}">\u0003</a>\u0003</p>`;
     case 'divider': return '<p>----------</p>';
     case 'text': case 'signature': case 'html': return blockHtml(b, t);
     default: return '';
   }
 }
-const blocksText = (html) => stripHtml(html, '\u0004')
-  .replace(/\u0001([^\u0001\u0002]*)\u0002/g, (_, s) => s.trim().split(/(\u0004[^\u0004]*\u0004)/).map((p, i) => (i % 2 ? p : p.toUpperCase())).join(''))
-  .replace(/\u0003 \u0004\(([^\u0003]*)\)\u0004\u0003/g, '$1').replace(/[\u0001-\u0004]/g, '').replace(/\n{3,}/g, '\n\n').trim();
+const blocksText = (html) => stripHtml(html).replace(/\u0003 \(([^\u0003]*)\)\u0003/g, '$1').replace(/\u0003/g, '').trim();
 
-// Links become "label (address)". mark goes around each address, for callers that treat addresses apart.
-export function stripHtml(html, mark = '') {
+// Links become "label (address)".
+export function stripHtml(html) {
   const src = String(html || '').replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '');
   let out = ''; let last = 0; let href = '';
   for (let m; (m = nextTag(src, last));) {
     out += src.slice(last, m.index);
     last = m.end;
     if (m.name === 'a') {
-      if (m.closing) { if (href) out += ` ${mark}(${href})${mark}`; href = ''; } else href = (m.attrs.find((a) => a.name === 'href')?.value || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      if (m.closing) { if (href) out += ` (${href})`; href = ''; } else href = (m.attrs.find((a) => a.name === 'href')?.value || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     } else if (m.name === 'br') out += '\n';
     else if (m.closing && /^(p|div|h\d|tr|li)$/.test(m.name)) out += '\n\n';
   }
@@ -301,17 +300,22 @@ function neuterLinks(html) {
     .replace(/(\s(href|src)\s*=\s*)([^\s"'>]+)/gi, (m, a, attr, v) => (bad(v, attr) ? `${a}"#"` : m));
 }
 
+// Ways an email hides things. Not every way there is, so anything left over after the simple cases counts as "not sure".
+const HIDING = /display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|mso-hide|(?:opacity|font-size|max-height|(?<![-\w])height)\s*:\s*0(?![\d.]*[1-9])/i;
+const TEXT_ONLY = /<(\w+)\b([^<>]*)>[^<]*<\/\1\s*>/g; // an element holding only text, such as a hidden preview line
 // True when the finished HTML holds an <a> people can see and click that goes to this person's unsubscribe page.
-// A mention in a title, a comment, a style block or plain text does not count.
+// A mention in a title, a comment, a style block or plain text does not count, nor does one in an Outlook conditional.
+// When unsure, the answer is no: a second footer is harmless, a missing one is not.
 function hasUnsubscribeLink(html, url) {
-  const src = html.replace(/<!--[\s\S]*?(-->|$)/g, '')
-    .replace(/<(style|script|title|textarea|template|noscript|xmp|iframe|svg|math|select)\b[\s\S]*?(<\/\1\s*>|$)/gi, '');
+  const open = html.replace(/<!(?:--)?\s*\[if\b[\s\S]*?(\[endif\]\s*(?:--)?>|$)/gi, '').replace(/<!--[\s\S]*?(-->|$)/g, '').replace(TEXT_ONLY, (m, _tag, attrs) => (HIDING.test(attrs) ? '' : m));
+  if (/\[(if|endif)\b/i.test(open) || HIDING.test(open)) return false;
+  const src = open.replace(/<(style|script|title|textarea|template|noscript|xmp|iframe|svg|math|select)\b[\s\S]*?(<\/\1\s*>|$)/gi, '');
   let last = 0;
   for (let m; (m = nextTag(src, last));) {
     last = m.end;
-    if (m.name !== 'a' || m.closing) continue;
     const attr = (n) => m.attrs.find((a) => a.name === n)?.value;
-    if (decode(attr('href') ?? '').trim() !== url || attr('hidden') != null || /display\s*:\s*none/i.test(attr('style') || '')) continue;
+    if (attr('hidden') != null) return false;
+    if (m.name !== 'a' || m.closing || decode(attr('href') ?? '').trim() !== url) continue;
     const close = src.slice(m.end).search(/<\/a\b|<a\b/i);
     const inside = close === -1 ? src.slice(m.end) : src.slice(m.end, m.end + close);
     if (/<img\b/i.test(inside) || stripHtml(inside)) return true;

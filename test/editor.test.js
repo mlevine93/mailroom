@@ -514,7 +514,7 @@ test('review 4: the plain-text version carries no blocked link, and headings mer
     { type: 'text', rich: `<p><a href="${bad}">r</a></p>` }, { type: 'text', text: `[m](${bad.replace(/ /g, '')}) and *it* {{ first_name }}` }, { type: 'html', html: `<a href='${bad.replace(/'/g, '&#39;')}'>h</a>{% if first_name == 'Ann' %}<p>yes</p>` }, { type: 'text', text: '{% endif %}end' },
   ] }, ctxFor(brand));
   assert.ok(!(r.text + r.html).includes('javascript:'), r.text);
-  assert.match(r.text, /^HI\s+PAT & CO\s+A@B\.CO\n/);
+  assert.match(r.text, /^HI\s+Pat & co\s+a@b\.co\n/);
   assert.match(r.text, /\nGo: #\n\nFine: https:\/\/x\.test\/a_\(b\)\?c=1&d=2\n\nr \(#\)\n\nm \(#\) and it Ann\n/);
   assert.match(r.text, /yes/); assert.match(r.text, /end/);
   assert.ok(!/[\u0001-\u0003]/.test(r.text));
@@ -542,7 +542,7 @@ test('review 5: button labels follow a renamed signature; heading links keep the
   const r = buildEmail(brand, { subject: 'S', blocks: [...label, { type: 'heading', text: 'see [it]({{ props.u }}) {% signature %}' }, { type: 'button', label: 'Q & A', url: 'https://x.test/Go' }] }, contextFor(brand, { email: 'a@b.co', props: { u: 'https://x.test/caseSensitive?a=b' } }, {}));
   assert.match(r.html, />Pat me \(https:\/\/x\.test\/Sig\)<\/a>/);
   assert.match(r.html, />Q &amp; A<\/a>/);
-  assert.match(r.text, /^Pat me \(https:\/\/x\.test\/Sig\): https:\/\/x\.test\n\nSEE IT \(https:\/\/x\.test\/caseSensitive\?a=b\)\s+PAT ME \(https:\/\/x\.test\/Sig\)\n\nQ & A: https:\/\/x\.test\/Go\n/);
+  assert.match(r.text, /^Pat me \(https:\/\/x\.test\/Sig\): https:\/\/x\.test\n\nSEE IT \(https:\/\/x\.test\/caseSensitive\?a=b\)\s+Pat me \(https:\/\/x\.test\/Sig\)\n\nQ & A: https:\/\/x\.test\/Go\n/);
   const t = setup();
   const file = JSON.parse(JSON.stringify(exportBrand(t.app, t.brandId)));
   file.signatures = ['', 'Signature', ''].map((name, i) => ({ id: i + 1, name, html: '<p>x</p>' }));
@@ -604,7 +604,7 @@ test('round 6: only a real, clickable unsubscribe link replaces the automatic fo
   const brand = brandRow();
   const ctx = contextFor(brand, { email: 'a@b.co', props: '{}' }, { unsubscribe_url: 'https://m.test/u/1?m=a&b=2' });
   const auto = (html) => /You are getting this because/.test(buildEmail(brand, { subject: 'S', mode: 'html', html }, ctx).html);
-  for (const real of ['<a href="{{ unsubscribe_url }}">Stop</a>', '<A title=x HREF={{ unsubscribe_url }}>Stop</A>', "<a href='{% unsubscribe_link %}'><img src=x></a>", '<p>{% unsubscribe %}</p>', '{% unsubscribe "Leave" %}', '<!--[if !mso]><!--><a href="{{ unsubscribe_url }}">x</a><!--<![endif]-->']) assert.equal(auto(real), false, real);
+  for (const real of ['<a href="{{ unsubscribe_url }}">Stop</a>', '<A title=x HREF={{ unsubscribe_url }}>Stop</A>', "<a href='{% unsubscribe_link %}'><img src=x></a>", '<p>{% unsubscribe %}</p>', '{% unsubscribe "Leave" %}']) assert.equal(auto(real), false, real);
   for (const not of ['<p title="{{ unsubscribe_url }}">x</p>', '<p title="{% unsubscribe %}">x</p>', '<a title="{{ unsubscribe_url }}" href="https://x.test">x</a>', '<p>{{ unsubscribe_url }}</p>', '{% unsubscribe_link %}', '<a href="{{ unsubscribe_url }}"></a>', '<a href="{{ unsubscribe_url }}" style="display: none">x</a>',
     '<style>/* {% unsubscribe %} */</style>', '<title>{% unsubscribe %}</title>', '<!--[if mso]><a href="{{ unsubscribe_url }}">x</a><![endif]-->', '<a data-href="{{ unsubscribe_url }}">x</a>', '<link href="{{ unsubscribe_url }}">', '<a href="https://x.test/?u={{ unsubscribe_url }}">x</a>']) assert.equal(auto(not), true, not);
   const out = buildEmail(brand, { subject: 'S', mode: 'html', html: '<body><p>Hi</p></body>' }, ctx).html;
@@ -621,4 +621,27 @@ test('round 6: sms buttons, coded comparisons in subjects and pasted HTML, xmp t
   const run = (c) => { const x = buildEmail(brand, { subject: say, preheader: say, mode: 'html', html: `<p>${say}</p>` }, c); return [x.subject, /<p>yes/.test(x.html)]; };
   assert.deepEqual(run(coded), ['yes', true]); assert.deepEqual(run(plain), ['no', false]);
   assert.equal(cleanRichHtml('<p>a</p><xmp>kept</xmp><p>b</p>'), '<p>a</p>kept<p>b</p>');
+});
+
+// Seventh round (after adce21c).
+test('round 7: a hidden or Outlook-conditional unsubscribe link never replaces the automatic footer', () => {
+  const brand = brandRow();
+  const ctx = contextFor(brand, { email: 'a@b.co', props: '{}' }, { unsubscribe_url: 'https://m.test/u/1' });
+  const auto = (html) => /You are getting this because/.test(buildEmail(brand, { subject: 'S', mode: 'html', html }, ctx).html);
+  const a = '<a href="{{ unsubscribe_url }}">Stop</a>';
+  for (const style of ['display:none', 'DISPLAY : none !important', 'visibility:hidden', 'opacity:0', 'opacity:0.0', 'max-height:0;overflow:hidden', 'height:0px', 'font-size:0', 'mso-hide:all']) {
+    assert.equal(auto(`<div style="${style}"><p>${a}</p></div>`), true, style);
+    assert.equal(auto(`<a style="${style}" href="{{ unsubscribe_url }}">Stop</a>`), true, style);
+  }
+  for (const not of [`<div hidden><p>${a}</p></div>`, `<style>.x{display:none}</style><p class="x">${a}</p>`, '<div style="display:none">{% unsubscribe %}</div>',
+    `<!--[if !mso]><!-->${a}<!--<![endif]-->`, `<![if !mso]>${a}<![endif]>`, `<!--[if mso]>${a}<![endif]-->`, `<!--[if mso]><!--[if gte mso 9]><![endif]-->${a}<![endif]-->`, `<!--[if mso]>${a}`]) assert.equal(auto(not), true, not);
+  for (const fine of [`<div style="display:none;max-height:0">Preview line</div><p>${a}</p>`, `<table><tr><td style="font-size:0;line-height:0">&nbsp;</td></tr></table>${a}`, `<!--[if mso]><table><tr><td><![endif]--><p style="line-height:0;opacity:0.9;font-size:0.8em">${a}</p><!--[if mso]></td></tr></table><![endif]-->`]) assert.equal(auto(fine), false, fine);
+  const t0 = Date.now(); auto('<a style="'.repeat(20000)); auto('<!--[if '.repeat(20000)); auto(`<a ${'opacity:0 '.repeat(20000)}`);
+  assert.ok(Date.now() - t0 < 2000);
+});
+
+test('round 7: plain-text headings capitalise only what was typed', () => {
+  const brand = brandRow();
+  const text = buildEmail(brand, { subject: 'S', blocks: [{ type: 'heading', text: 'Your code & more: **{{ props.code }}** {{ props.none|default:"aBc" }} {% if props.code == \'Spring25\' %}yes{% endif %} [go](https://x.test/Go)' }] }, contextFor(brand, { email: 'a@b.co', props: { code: 'Spring25' } }, {})).text;
+  assert.match(text, /^YOUR CODE & MORE: Spring25 aBc YES GO \(https:\/\/x\.test\/Go\)\n/);
 });
