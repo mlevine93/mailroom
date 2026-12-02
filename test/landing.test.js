@@ -13,7 +13,7 @@ async function start(landing) {
 test('the landing page is off unless LANDING turns it on', async () => {
   const off = await start('');
   try {
-    for (const p of ['/welcome', '/landing.css', '/landing.html', '/welcome/shots/home.jpg']) assert.equal((await off.get(p)).status, 404, p);
+    for (const p of ['/welcome', '/landing.css', '/landing.js', '/landing.html', '/welcome/shots/home.jpg']) assert.equal((await off.get(p)).status, 404, p);
     assert.equal((await off.get('/')).status, 200, 'the app itself still loads');
   } finally { await off.inst.stop(); }
 
@@ -25,10 +25,13 @@ test('the landing page is off unless LANDING turns it on', async () => {
     assert.equal(page.headers.get('x-robots-tag'), null);
     const csp = page.headers.get('content-security-policy');
     assert.match(csp, /default-src 'none'/);
-    assert.doesNotMatch(csp, /script-src|unsafe-inline|https:/);
+    assert.match(csp, /script-src 'self'/);
+    assert.doesNotMatch(csp, /unsafe-inline|https:/);
+    const js = await (await on.get('/landing.js')).text();
+    assert.match(js, /location\.replace\('\/\?signin' \+ location\.hash\)/, 'older invite links are passed on to the app');
     const html = await page.text();
     assert.match(html, /Own Your Email/);
-    assert.doesNotMatch(html, /<script|\son\w+=|style=/i, 'no scripts or inline styles, so the strict policy holds');
+    assert.doesNotMatch(html.replace('<script src="/landing.js"></script>', ''), /<script|<style| style=| on[a-z]+=/, 'one script file and nothing inline, so the strict policy holds');
     assert.doesNotMatch(html, /\bAI\b/);
     assert.equal((await on.get('/landing.css')).status, 200);
     assert.equal((await on.get('/landing.html')).status, 404, 'one address only');

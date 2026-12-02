@@ -36,7 +36,8 @@ export function listBackups(root, { sizes = false } = {}) {
 
 // Writes one backup folder under `root` and returns it only after the copy has passed its integrity check.
 // `vacuumInto(file)` must write a complete copy of the live database to `file` (SQLite's VACUUM INTO).
-export function takeBackup({ vacuumInto, dataDir, root, now = Date.now() }) {
+// `needKey`: the saved keys are locked with secret.key, so a copy without that file is not a usable backup.
+export function takeBackup({ vacuumInto, dataDir, root, now = Date.now(), needKey = false }) {
   const name = `backup-${stampOf(now)}`;
   const dir = path.join(root, name);
   // Each writer gets its own working folder, so two backups started together cannot touch each other's files.
@@ -48,9 +49,13 @@ export function takeBackup({ vacuumInto, dataDir, root, now = Date.now() }) {
     vacuumInto(path.join(tmp, 'mailroom.db'));
     // The copy must not carry the backup link: restoring an old backup would otherwise bring a cancelled link back to life.
     const strip = new DatabaseSync(path.join(tmp, 'mailroom.db'));
-    try { strip.prepare("DELETE FROM settings WHERE key = 'backup_link'").run(); } catch { /* an older database has no settings table */ } finally { strip.close(); }
+    try {
+      // Only an older database, which has no settings table, may skip this. Any other failure stops the backup.
+      if (strip.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'settings'").get()) strip.prepare("DELETE FROM settings WHERE key = 'backup_link'").run();
+    } finally { strip.close(); }
     const key = path.join(dataDir, 'secret.key');
     const hasKey = fs.existsSync(key);
+    if (needKey && !hasKey) throw new Error('secret.key is missing from the data folder, so this backup could not unlock the saved keys. Put secret.key back (the newest backup has it). Older backups were kept.');
     if (hasKey) fs.copyFileSync(key, path.join(tmp, 'secret.key'));
     const uploads = path.join(dataDir, 'uploads');
     if (fs.existsSync(uploads)) fs.cpSync(uploads, path.join(tmp, 'uploads'), { recursive: true });
@@ -91,7 +96,7 @@ export function runBackup(app) {
   const root = backupsDir(app.cfg);
   if (!app.cfg.dataDir) throw Object.assign(new Error('This copy has no data folder to keep backups in.'), { status: 400 });
   try {
-    const made = takeBackup({ vacuumInto: (file) => app.db.raw.prepare('VACUUM INTO ?').run(file), dataDir: app.cfg.dataDir, root, now: app.now() });
+    const made = takeBackup({ vacuumInto: (file) => app.db.raw.prepare('VACUUM INTO ?').run(file), dataDir: app.cfg.dataDir, root, now: app.now(), needKey: app.cfg.keyInFile === true });
     const removed = pruneBackups(root, backupKeep(app.cfg), app._backupReading);
     app.backupError = null;
     app.log(`backup taken: ${made.name}, ${made.people} people${removed.length ? `; ${removed.length} older backup(s) removed` : ''}`);
@@ -131,6 +136,8 @@ export const lastBackupAt = (app) => (app.cfg.dataDir ? listBackups(backupsDir(a
 
 // ---- one .tar.gz of a backup folder, streamed (never held in memory whole) ----
 function tarHeader(name, size, mtime) {
+  // The size field holds 11 octal digits. A larger file would be recorded with the wrong length, so refuse it.
+  if (size > 0o77777777777) throw new Error(`A file in the backup is too large for one archive (8 GB or more): ${name}`);
   let file = name; let prefix = '';
   if (Buffer.byteLength(file) > 100) {
     // The format allows a long path to be split at a slash into a 155-byte folder part and a 100-byte file part.

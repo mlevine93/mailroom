@@ -78,6 +78,8 @@ function shell(section, content) {
 let current = location.hash;
 let shown = null;
 let seq = 0;
+// For a page that changes its own address (the Settings tabs): keeps the unsaved-changes check pointed at the right place.
+export const noteAddress = () => { current = shown = location.hash; };
 // After moving to a different page: start at the top, name the tab, and put keyboard focus on the new content.
 // A refresh of the same page (after a save, say) leaves scroll and focus alone.
 function landed() {

@@ -1,5 +1,5 @@
 import { h, fill, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, num, when, day, copy, icon, go, setDirty } from '../ui.js';
-import { loadBrands, rerender } from '../app.js';
+import { loadBrands, rerender, noteAddress } from '../app.js';
 import { FONTS } from '../richtext.js';
 import { richEditor, loadSignatures, forgetSignatures, uploadButton } from '../components.js';
 
@@ -210,6 +210,8 @@ await fetch("${base}/api/v1/identify", {
     memo.tab = key;
     // Keep the address in step with the open tab, so a link to another tab always moves.
     history.replaceState(null, '', location.hash.replace(/(\/settings)(\/[^/]*)?$/, '$1/' + key));
+    memo.hash = location.hash;
+    noteAddress();
     TABS.forEach(([k], i) => { panels[k].hidden = k !== key; tabButtons[i].setAttribute('aria-selected', String(k === key)); tabButtons[i].tabIndex = k === key ? 0 : -1; if (k === key && focus) tabButtons[i].focus(); });
   }
   const panel = (key, ...children) => (panels[key] = h('div', { class: 'tabpanel stack', role: 'tabpanel', id: 'panel-' + key, 'aria-labelledby': 'tab-' + key, hidden: key === memo.tab ? null : '' }, children));

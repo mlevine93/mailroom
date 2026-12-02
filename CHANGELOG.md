@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2 (2026-12-02)
+
+**Fixed**
+- Invite and new-password links made before 0.3.0 opened the landing page instead of the join screen on a copy with the landing page switched on.
+- A backup is refused, and older ones kept, when `secret.key` is missing. A backup also stops if the backup link cannot be removed from the copy.
+- The backup download refuses a single file of 8 GB or more instead of writing an archive that cannot be unpacked.
+- Settings tabs: the unsaved-changes check works again after switching tabs.
+
 ## 0.3.1 (2026-12-02)
 
 **New**

@@ -19,7 +19,7 @@ if (cmd === 'backup') {
   const db = new DatabaseSync(cfg.dbFile);
   let made;
   try {
-    made = takeBackup({ vacuumInto: (file) => db.prepare('VACUUM INTO ?').run(file), dataDir: cfg.dataDir, root });
+    made = takeBackup({ vacuumInto: (file) => db.prepare('VACUUM INTO ?').run(file), dataDir: cfg.dataDir, root, needKey: cfg.keyInFile === true });
   } catch (e) {
     console.error(`${e.message}
 No backup was written. Do not rely on an older attempt in that folder.`);

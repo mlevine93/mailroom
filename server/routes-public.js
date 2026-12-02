@@ -171,7 +171,7 @@ export function publicRoutes(r, app) {
   // Off unless LANDING is "on" or "review", so a self-hosted copy never shows it. "review" also tells search engines to stay away.
   const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const landingMode = () => { const v = String(app.cfg.landing ?? process.env.LANDING ?? '').trim().toLowerCase(); return v === 'on' || v === 'review' ? v : ''; };
-  const LANDING_CSP = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'";
+  const LANDING_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'";
   const LANDING_SHOTS = ['home.jpg', 'automation.jpg', 'email-editor.jpg', 'outbox.jpg'];
   const landingFile = (res, file, type, cache) => {
     const mode = landingMode();
@@ -185,6 +185,7 @@ export function publicRoutes(r, app) {
   r.get('/welcome', ({ res }) => landingFile(res, path.join(repoRoot, 'site', 'landing.html'), 'text/html; charset=utf-8', 'no-cache'), { public: true, limit: [600, 60e3] });
   r.get('/landing.css', ({ res }) => landingFile(res, path.join(repoRoot, 'site', 'landing.css'), 'text/css; charset=utf-8', 'no-cache'), { public: true, limit: [600, 60e3] });
   // The page has one address. This also keeps the file from being served as a plain static file when the page is off.
+  r.get('/landing.js', ({ res }) => landingFile(res, path.join(repoRoot, 'site', 'landing.js'), 'text/javascript; charset=utf-8', 'no-cache'), { public: true, limit: [600, 60e3] });
   r.get('/welcome/shots/:name', ({ params, res }) => {
     const name = String(params.name);
     if (!LANDING_SHOTS.includes(name)) fail(404, 'Not found.');

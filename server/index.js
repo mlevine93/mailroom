@@ -53,6 +53,7 @@ export function loadConfig(env = process.env) {
   }
   return {
     port, dataDir, publicUrl, secret,
+    keyInFile: !env.APP_SECRET,
     host: env.HOST || (railway ? '0.0.0.0' : '127.0.0.1'),
     dbFile: dbPath,
     isLocal: /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(publicUrl),
