@@ -29,7 +29,7 @@ export async function settingsPage(args = []) {
   };
   setDirty(() => saved !== JSON.stringify(v) || changed('pv', pv) || changed('sv', sv));
   // Saving one card must not throw away edits typed into another.
-  const reload = async () => { if (saved !== JSON.stringify(v)) { await api('PATCH', B(''), v); saved = JSON.stringify(v); } await loadBrands(); redraw(); };
+  const reload = async () => { if (saved !== JSON.stringify(v)) { const sent = JSON.stringify(v); await api('PATCH', B(''), v); saved = sent; } await loadBrands(); redraw(); };
 
   // look preview
   const frame = h('iframe', { sandbox: '', title: 'Sample email', style: { width: '100%', height: '430px', border: '1px solid var(--line)', borderRadius: '10px' } });
@@ -38,7 +38,7 @@ export async function settingsPage(args = []) {
   // The preview uses saved brand settings, so it refreshes after each save.
   const preview = () => api('POST', B('/render'), { content: sample }).then((r) => { frame.srcdoc = r.html; }).catch(() => {});
   preview();
-  const saveBrand = act(async () => { const r = await api('PATCH', B(''), v); saved = JSON.stringify(v); state.brand = r.brand; await loadBrands(); toast('Saved.'); preview(); });
+  const saveBrand = act(async () => { const sent = JSON.stringify(v); const r = await api('PATCH', B(''), v); saved = sent; state.brand = r.brand; await loadBrands(); toast('Saved.'); preview(); });
   const color = (key, label) => h('label', { class: 'f' }, label, h('div', { class: 'row' }, h('input', { type: 'color', value: v.theme[key], oninput: (e) => { v.theme[key] = e.target.value; } })));
 
   // sending service
