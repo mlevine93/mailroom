@@ -554,3 +554,45 @@ test('review 4: import suffixes never take a later name; conditions and fallback
     assert.match(out('x'), /href="https:\/\/e\.org\/a\?q=z"/); assert.match(out('y'), /href="https:\/\/e\.org\/b\?q=z"/);
   }
 });
+
+// Fifth review (after c33d0a3).
+test('review 5: text inside style blocks and comments cannot hide a link from the check; browser whitespace rules', () => {
+  const H = (html) => buildEmail(brandRow(), { subject: 'S', mode: 'html', html }, ctxFor(brandRow()), { marketing: false }).html;
+  for (const pre of ['<style>a:after{content:"<b title=\'"}</style>', '<title>it <b x="</title>', '<!--[if mso]><b x="<![endif]-->']) assert.equal(H(`${pre}<a href="file:///x" title='"'>x</a>`), `${pre}<a href="#" title='"'>x</a>`);
+  assert.equal(H('<!--[if mso]><v:r href="file:x"></v:r><![endif]--><svg><style><a href="javascript:x">y</a></style></svg>'), '<!--[if mso]><v:r href="#"></v:r><![endif]--><svg><style><a href="#">y</a></style></svg>');
+  const block = buildEmail(brandRow(), { subject: 'S', blocks: [{ type: 'html', html: '<!-- <b x=" --><a href="file:///x">x</a>' }] }, ctxFor(brandRow())).html;
+  assert.match(block, /<a href="#">x<\/a>/);
+  assert.equal(H('<a href= javascript:x>y</a>'), '<a href="#">y</a>');
+  assert.match(H('<a href=java script:x>y</a>'), /href="#"/);
+  const t0 = Date.now(); H('<style>'.repeat(20000)); H('<style></style>'.repeat(20000)); H('<!-->'.repeat(20000)); cleanRichHtml('<title>'.repeat(20000));
+  assert.ok(Date.now() - t0 < 1500);
+  assert.equal(cleanRichHtml('<style>p:after{content:"<b x=\'"}</style><p>kept</p>'), '<p>kept</p>');
+});
+
+test('review 5: button labels follow a renamed signature; heading links keep their case; unnamed imports yield their name', async () => {
+  const { renameInBlocks } = await import('../server/render.js');
+  const label = renameInBlocks([{ type: 'button', label: '{% signature "Old" %}', url: 'https://x.test' }], [{ id: 1, name: 'Old' }], 1, 'A & <B>');
+  const brand = brandRow({}, { signatures: [{ id: 1, name: 'A & <B>', html: '<p>Pat <a href="https://x.test/Sig">me</a></p>', is_default: true }] });
+  const r = buildEmail(brand, { subject: 'S', blocks: [...label, { type: 'heading', text: 'see [it]({{ props.u }}) {% signature %}' }, { type: 'button', label: 'Q & A', url: 'https://x.test/Go' }] }, contextFor(brand, { email: 'a@b.co', props: { u: 'https://x.test/caseSensitive?a=b' } }, {}));
+  assert.match(r.html, />Pat me \(https:\/\/x\.test\/Sig\)<\/a>/);
+  assert.match(r.html, />Q &amp; A<\/a>/);
+  assert.match(r.text, /^Pat me \(https:\/\/x\.test\/Sig\): https:\/\/x\.test\n\nSEE IT \(https:\/\/x\.test\/caseSensitive\?a=b\)\s+PAT ME \(https:\/\/x\.test\/Sig\)\n\nQ & A: https:\/\/x\.test\/Go\n/);
+  const t = setup();
+  const file = JSON.parse(JSON.stringify(exportBrand(t.app, t.brandId)));
+  file.signatures = ['', 'Signature', ''].map((name, i) => ({ id: i + 1, name, html: '<p>x</p>' }));
+  const out = importBrand(t.app, file);
+  assert.deepEqual(t.app.db.all('SELECT name FROM signatures WHERE brand_id = ? ORDER BY id', out.id).map((s) => s.name), ['Signature (2)', 'Signature', 'Signature (3)']);
+});
+
+test('review 5 follow-up: a pasted svg keeps the text after it; angle brackets in a signature name typed into a label', async () => {
+  assert.equal(cleanRichHtml('<svg><title/></svg><p>Order confirmed</p>'), '<p>Order confirmed</p>');
+  const brand = brandRow({}, { signatures: [{ id: 1, name: 'A <B>', html: '<p>Pat & co</p>' }] });
+  for (const label of ['{% signature "A <B>" %}', '{% signature "A &lt;B&gt;" %}']) {
+    const r = buildEmail(brand, { subject: 'S', blocks: [{ type: 'button', label, url: 'https://x.test' }] }, ctxFor(brand));
+    assert.match(r.html, />Pat &amp; co<\/a>/); assert.match(r.text, /^Pat & co: https/);
+  }
+  const svg = buildEmail(brand, { subject: 'S', mode: 'html', html: '<svg><title/></svg><p>{% signature "A &lt;B&gt;" %}</p>' }, ctxFor(brand)).html;
+  assert.match(svg, /Pat & co/);
+  const { renameInBlocks } = await import('../server/render.js');
+  assert.equal(renameInBlocks([{ type: 'button', label: '{% signature "A <B>" %}' }], brand.signatures, 1, 'New')[0].label, '{% signature "New" %}');
+});

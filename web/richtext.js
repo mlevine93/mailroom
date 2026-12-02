@@ -65,25 +65,32 @@ function cleanStyle(raw) {
 
 // Finds the next tag from position `from` and reads its attributes the way a browser does. One pass, no backtracking.
 // attrs: [{ name, value, start, end }], where start and end mark the value as written, quotes included.
-export function nextTag(src, from) {
+// With raw on, an element or comment whose content is not HTML also gets rawEnd: where that content stops.
+const RAW = new Set(['style', 'script', 'title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes']);
+const WS = /[ \t\n\f\r]/; // what HTML counts as a space; a non-breaking space is not one
+export function nextTag(src, from, raw = false) {
   for (let i = src.indexOf('<', from); i !== -1; i = src.indexOf('<', i + 1)) {
+    if (raw && src.startsWith('<!--', i)) {
+      const stop = src.indexOf('-->', i + 2);
+      return { index: i, end: i + 4, rawEnd: stop === -1 ? src.length : stop + 3, closing: false, name: '!--', attrs: [], selfClosing: false };
+    }
     let j = i + 1;
     const closing = src[j] === '/';
     if (closing) j++;
     const m = /^[a-zA-Z][\w:-]{0,40}/.exec(src.slice(j, j + 42));
     if (!m) continue;
     j += m[0].length;
-    if (j < src.length && !/[\s/>]/.test(src[j])) continue;
+    if (j < src.length && !/[ \t\n\f\r/>]/.test(src[j])) continue;
     const attrs = [];
     let selfClosing = false;
-    const skip = () => { while (j < src.length && /\s/.test(src[j])) j++; };
+    const skip = () => { while (j < src.length && WS.test(src[j])) j++; };
     for (;;) {
-      while (j < src.length && /[\s/]/.test(src[j])) { selfClosing = src[j] === '/'; j++; }
+      while (j < src.length && (src[j] === '/' || WS.test(src[j]))) { selfClosing = src[j] === '/'; j++; }
       if (j >= src.length) return null; // never closed: the rest is plain text
       if (src[j] === '>') break;
       selfClosing = false;
       const nameAt = j++;
-      while (j < src.length && !/[\s/>=]/.test(src[j])) j++;
+      while (j < src.length && !/[ \t\n\f\r/>=]/.test(src[j])) j++;
       const name = src.slice(nameAt, j).toLowerCase();
       skip();
       if (src[j] !== '=') { attrs.push({ name, value: '', start: -1, end: -1 }); continue; }
@@ -95,11 +102,18 @@ export function nextTag(src, from) {
         j = close + 1;
         attrs.push({ name, value: src.slice(start + 1, close), start, end: j });
       } else {
-        while (j < src.length && !/[\s>]/.test(src[j])) j++;
+        while (j < src.length && src[j] !== '>' && !WS.test(src[j])) j++;
         attrs.push({ name, value: src.slice(start, j), start, end: j });
       }
     }
-    return { index: i, end: j + 1, closing, name: m[0].toLowerCase(), attrs, selfClosing };
+    const name = m[0].toLowerCase();
+    const tag = { index: i, end: j + 1, closing, name, attrs, selfClosing };
+    if (raw && !closing && RAW.has(name)) {
+      const close = new RegExp(`</${name}[ \\t\\n\\f\\r/>]`, 'gi');
+      close.lastIndex = tag.end;
+      tag.rawEnd = close.exec(src)?.index ?? src.length;
+    }
+    return tag;
   }
   return null;
 }
@@ -119,9 +133,9 @@ export function cleanRichHtml(input, opts = {}) {
   let dropDepth = 0;
   let last = 0;
   const text = (s) => s.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  for (let m; (m = nextTag(src, last));) {
+  for (let m; (m = nextTag(src, last, true));) {
     if (!dropping) out += text(src.slice(last, m.index));
-    last = m.end;
+    last = m.selfClosing ? m.end : m.rawEnd ?? m.end; // <title/> inside a pasted svg has no content to skip
     const closing = m.closing;
     const name = m.name;
     if (dropping) {

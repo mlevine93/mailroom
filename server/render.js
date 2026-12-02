@@ -210,19 +210,19 @@ function blockTextHtml(b, t) {
     default: return '';
   }
 }
-const blocksText = (html) => stripHtml(html)
-  .replace(/\u0001([^\u0001\u0002]*)\u0002/g, (_, s) => s.trim().toUpperCase())
-  .replace(/\u0003 \(([^\u0003]*)\)\u0003/g, '$1').replace(/[\u0001-\u0003]/g, '').replace(/\n{3,}/g, '\n\n').trim();
+const blocksText = (html) => stripHtml(html, '\u0004')
+  .replace(/\u0001([^\u0001\u0002]*)\u0002/g, (_, s) => s.trim().split(/(\u0004[^\u0004]*\u0004)/).map((p, i) => (i % 2 ? p : p.toUpperCase())).join(''))
+  .replace(/\u0003 \u0004\(([^\u0003]*)\)\u0004\u0003/g, '$1').replace(/[\u0001-\u0004]/g, '').replace(/\n{3,}/g, '\n\n').trim();
 
-// Links become "label (address)".
-export function stripHtml(html) {
+// Links become "label (address)". mark goes around each address, for callers that treat addresses apart.
+export function stripHtml(html, mark = '') {
   const src = String(html || '').replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '');
   let out = ''; let last = 0; let href = '';
   for (let m; (m = nextTag(src, last));) {
     out += src.slice(last, m.index);
     last = m.end;
     if (m.name === 'a') {
-      if (m.closing) { if (href) out += ` (${href})`; href = ''; } else href = (m.attrs.find((a) => a.name === 'href')?.value || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      if (m.closing) { if (href) out += ` ${mark}(${href})${mark}`; href = ''; } else href = (m.attrs.find((a) => a.name === 'href')?.value || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     } else if (m.name === 'br') out += '\n';
     else if (m.closing && /^(p|div|h\d|tr|li)$/.test(m.name)) out += '\n\n';
   }
@@ -243,39 +243,52 @@ const findSignature = (list, written) => list.find((s) => String(s.name).toLower
 function outsideTags(html, fn) {
   const src = String(html);
   let out = ''; let last = 0;
-  for (let m; (m = nextTag(src, last));) { out += fn(src.slice(last, m.index)) + src.slice(m.index, m.end); last = m.end; }
+  for (let m; (m = nextTag(src, last, true));) {
+    // Styles and the like are copied as they are; Outlook's conditional comments hold HTML that counts.
+    const end = m.name === '!--' || m.selfClosing ? m.end : m.rawEnd ?? m.end;
+    out += fn(src.slice(last, m.index)) + src.slice(m.index, end);
+    last = end;
+  }
   return out + fn(src.slice(last));
 }
 // A renamed signature takes its {% signature "Name" %} tags with it.
 // sigs: the brand's signatures as they were before the rename.
-export function renameSignatureTags(html, sigs, id, to) {
+export function renameSignatureTags(html, sigs, id, to, plain = false) {
   if (typeof html !== 'string' || !html.includes('{%')) return html;
   const name = to.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return outsideTags(html, (part) => part.replace(SIG_TAG, (m, _q, n) => (n && findSignature(sigs, n)?.id === id ? `{% signature "${name}" %}` : m)));
+  const swap = (part) => part.replace(SIG_TAG, (m, _q, n) => (n && findSignature(sigs, n)?.id === id ? `{% signature "${name}" %}` : m));
+  return plain ? swap(html) : outsideTags(html, swap);
 }
 export const renameInBlocks = (blocks, sigs, id, to) => blocks.map((b) => {
   const out = { ...b };
-  for (const k of ['text', 'rich', 'html', 'label']) if (out[k] != null) out[k] = renameSignatureTags(out[k], sigs, id, to);
+  for (const k of ['text', 'rich', 'html', 'label']) if (out[k] != null) out[k] = renameSignatureTags(out[k], sigs, id, to, k === 'label');
   return out;
 });
 // A signature's own HTML, ready to place. A {% signature %} tag inside a signature comes out empty.
 const signatureHtml = (sig, t) => cleanRichHtml(sig.html, { link: t.link, paragraph: '0' }).replace(SIG_TAG, '');
 // Tags are only filled in between HTML tags, never inside an attribute such as href="…", where signature HTML
 // could end the attribute early.
+const tagSignature = (name, t) => {
+  const list = Array.isArray(t.signatures) ? t.signatures : [];
+  return name ? findSignature(list, name) : pickSignature(list, 0);
+};
 function applySignatureTags(html, t) {
   if (!String(html).includes('{%')) return html;
-  const list = Array.isArray(t.signatures) ? t.signatures : [];
   return outsideTags(html, (part) => part.replace(SIG_TAG, (_, _q, name) => {
-    const sig = name ? findSignature(list, name) : pickSignature(list, 0);
+    const sig = tagSignature(name, t);
     return sig ? signatureHtml(sig, t) : '';
   }));
 }
 // A button label is plain text, so it takes the signature's words only.
-const labelText = (label, t) => stripHtml(applySignatureTags(esc(label).replace(/\{%[^{}]*%\}/g, (m) => m.replace(/&quot;/g, '"').replace(/&#39;/g, "'")), t));
+const labelText = (label, t) => String(label).replace(SIG_TAG, (_, _q, name) => {
+  const sig = tagSignature(name, t);
+  return sig ? stripHtml(signatureHtml(sig, t)) : '';
+});
 
 // Last line of defence for every link and image address in the finished email: a merged-in value must never
 // make a script or file link, even when it hides the scheme behind spaces, control characters or character codes.
-function neuterLinks(html) {
+// The inside of a style block or comment is checked on its own, so nothing in it can swallow a real link further on.
+function neuterLinks(html, raw = true) {
   const bad = (v, link) => {
     // Browsers read every digit, leading zeros included; anything out of range becomes a harmless space here.
     const code = (digits, base) => { const n = digits.length > 8 ? -1 : parseInt(digits, base); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' '; };
@@ -288,7 +301,7 @@ function neuterLinks(html) {
     return !(link ? ['https', 'http', 'mailto', 'tel', 'sms'] : ['https', 'http', 'data', 'cid']).includes(scheme);
   };
   let out = ''; let last = 0;
-  for (let m; (m = nextTag(html, last));) {
+  for (let m; (m = nextTag(html, last, raw));) {
     for (const a of m.attrs) {
       const link = a.name === 'href' || a.name === 'xlink:href';
       if (a.start < 0 || !(link || a.name === 'src') || !bad(a.value, link)) continue;
@@ -297,6 +310,7 @@ function neuterLinks(html) {
     }
     out += html.slice(last, m.end);
     last = m.end;
+    if (m.rawEnd > m.end) { out += neuterLinks(html.slice(m.end, m.rawEnd), false); last = m.rawEnd; }
   }
   return out + html.slice(last);
 }

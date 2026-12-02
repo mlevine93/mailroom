@@ -128,9 +128,10 @@ export function importBrand(app, data) {
       const def = !!s.is_default && firstDefault;
       if (def) firstDefault = false;
       // Names must stay unique (case aside), because {% signature "Name" %} picks by name.
-      const base = cleanSigName(s.name) || 'Signature';
+      const given = cleanSigName(s.name);
+      const base = given || 'Signature';
       let name = base;
-      for (let n = 2; taken.has(name.toLowerCase()) || (name !== base && wanted.has(name.toLowerCase())); n++) { const end = ` (${n})`; name = base.slice(0, 80 - end.length) + end; }
+      for (let n = 2; taken.has(name.toLowerCase()) || (name !== given && wanted.has(name.toLowerCase())); n++) { const end = ` (${n})`; name = base.slice(0, 80 - end.length) + end; }
       taken.add(name.toLowerCase());
       const sid = db.insert('INSERT INTO signatures(brand_id, name, html, is_default, created_at, updated_at) VALUES(?,?,?,?,?,?)', id, name, cleanRichHtml(str(s.html, 50000)), def ? 1 : 0, now, now);
       if (Number(s.id)) sigMap.set(Number(s.id), sid);
