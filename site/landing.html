@@ -17,7 +17,8 @@
     <a class="mark" href="/welcome"><span class="mark-icon" aria-hidden="true"></span>Own Your Email</a>
     <nav aria-label="Page sections">
       <a href="#how">How it works</a>
-      <a href="#cost">Cost and licence</a>
+      <a href="#pricing">Pricing</a>
+      <a href="#cost">License</a>
       <a href="#faq">Questions</a>
       <a href="https://github.com/mlevine93/ownyouremail">GitHub</a>
       <a href="/?signin">Sign in</a>
@@ -38,7 +39,7 @@
     <a class="plain" href="https://github.com/mlevine93/ownyouremail">See the code on GitHub</a>
   </p>
   <!-- Source: docs/INSTALL.md "One-click Railway" ("About 3 minutes. You need a Railway account."). -->
-  <p class="note">Free to self-host. About 3 minutes to deploy with a Railway account.</p>
+  <p class="note">Free to self-host, about 3 minutes to deploy with a Railway account. Or <a href="#pricing">we host it for $9 a month</a>.</p>
   <figure class="shot hero-shot">
     <img src="/welcome/shots/home.jpg" width="1920" height="1200" alt="Home screen for a sample brand: the next setup step and a checklist of six steps">
   </figure>
@@ -136,8 +137,47 @@
   <p class="aside">Want to look first? It runs on your own computer with Node 22.13 or newer and nothing else to install. The steps are in the <a href="https://github.com/mlevine93/ownyouremail#run-it">README</a>.</p>
 </section>
 
+<section class="wrap" id="pricing" aria-labelledby="price-h">
+  <h2 id="price-h">Pricing</h2>
+  <p class="price-lede">Unlimited contacts on every plan. Adding a subscriber never changes what you pay us.</p>
+  <!-- Offer approved by Mack, 2026-12-02. Resend limits and price: resend.com/pricing.md, read 2026-12-02. -->
+  <div class="grid three">
+    <article class="card">
+      <h3>Run it yourself</h3>
+      <p class="price">Free</p>
+      <ul>
+        <li>The whole app, on your own server</li>
+        <li>Change the code however you like</li>
+        <li>Hosting is about $5 a month on Railway</li>
+      </ul>
+    </article>
+    <article class="card pick">
+      <h3>We host it</h3>
+      <p class="price">$9 <span>a month</span></p>
+      <ul>
+        <li>Your own copy, hosted and kept up to date</li>
+        <li>Every feature in the app</li>
+        <li>A backup every day</li>
+        <li>Take your list and leave any time</li>
+      </ul>
+      <p><a class="btn" href="mailto:hello@ownyouremail.io?subject=Hosted%20plan">Email me to start</a></p>
+    </article>
+    <article class="card">
+      <h3>We move you and host it</h3>
+      <p class="price">$99 <span>a year</span></p>
+      <ul>
+        <li>Everything in the hosted plan</li>
+        <li>I bring over your list, unsubscribes and automations</li>
+        <li>The move is free for the first 10 businesses, then $99 once</li>
+      </ul>
+      <p><a class="plain" href="mailto:hello@ownyouremail.io?subject=Move%20me%20over">Ask about a move</a></p>
+    </article>
+  </div>
+  <p class="fine">Email goes out through your own Resend account, at Resend's price. As of December 2, 2026 that is free up to 3,000 emails a month (100 a day), or $20 a month for up to 50,000. Text messages are not available yet. I set up each hosted copy by hand for now, so expect a conversation first.</p>
+</section>
+
 <section class="wrap" id="cost" aria-labelledby="cost-h">
-  <h2 id="cost-h">Cost and licence</h2>
+  <h2 id="cost-h">Self-hosting cost and license</h2>
   <div class="grid two">
     <article class="card">
       <h3>What you pay</h3>
@@ -150,14 +190,14 @@
       <p class="fine">The Railway button carries my Railway referral code.</p>
     </article>
     <article class="card">
-      <h3>The licence</h3>
+      <h3>The license</h3>
       <!-- Source: README.md "License" and LICENSE (FSL-1.1-MIT). -->
       <ul>
         <li><strong>Allowed:</strong> use it for your own businesses, self-host it, change it, and set it up for a client who runs it themselves.</li>
         <li><strong>Not allowed:</strong> offering it, or something built from it, to others as a commercial product or service that competes with it.</li>
         <li><strong>Later:</strong> each version becomes MIT two years after it is released, with no restrictions.</li>
       </ul>
-      <p class="fine">Functional Source License 1.1, MIT future licence. Source-available, not OSI open source, until a version turns MIT. <a href="https://github.com/mlevine93/ownyouremail/blob/main/LICENSE">Read the licence</a>.</p>
+      <p class="fine">Functional Source License 1.1, MIT future license. Source-available, not OSI open source, until a version turns MIT. <a href="https://github.com/mlevine93/ownyouremail/blob/main/LICENSE">Read the license</a>.</p>
     </article>
   </div>
 </section>
@@ -172,12 +212,12 @@
   <details>
     <summary>How big a list can it handle?</summary>
     <!-- Source: README.md "Things to know". -->
-    <p>It is one program and one database file, which suits small and mid-sized lists. It has been exercised with 12,000 people in one brand. Segments are evaluated person by person, so very large lists will be slow.</p>
+    <p>It is one program and one database file, which suits small and mid-sized lists. It has been exercised with 12,000 people in one brand. Segments are evaluated person by person, so very large lists will be slow. If yours is bigger than that, ask before you move.</p>
   </details>
   <details>
     <summary>Can I move from Klaviyo or another tool?</summary>
     <!-- Source: README.md "Moving from another tool". -->
-    <p>Yes. Export your subscribers as a CSV with the consent column and import them, then add your unsubscribes, bounces and complaints to the never-email list. Automations are rebuilt by hand. Pasted HTML works as is, and common tag names from other tools are understood.</p>
+    <p>Yes. Export your subscribers as a CSV with the consent column and import them, then add your unsubscribes, bounces and complaints to the never-email list. Automations are rebuilt by hand. On the yearly plan I do this for you. Pasted HTML works as is, and common tag names from other tools are understood.</p>
   </details>
   <details>
     <summary>I'm an agency. Can I set this up for clients?</summary>
@@ -185,7 +225,7 @@
   </details>
   <details>
     <summary>Is there a hosted version?</summary>
-    <p>No. Today you run your own copy.</p>
+    <p>Yes, for $9 a month. I set up each copy by hand for now, so there is no instant sign-up yet.</p>
   </details>
   <details>
     <summary>Who is responsible for consent and the law?</summary>

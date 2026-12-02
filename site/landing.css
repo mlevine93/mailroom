@@ -60,6 +60,12 @@ section.wrap { padding-left: 22px; padding-right: 22px; }
 
 /* cards */
 .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.card.pick { border-color: var(--ink); }
+.price { font-size: 40px; font-weight: 800; line-height: 1.1; margin: 6px 0 10px; }
+.card .price { color: var(--ink); font-size: 40px; }
+.price span { font-size: 17px; font-weight: 500; color: var(--ink-2); }
+.price-lede { color: var(--ink-2); margin-top: 0; }
 .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
 .card p, .card li { color: var(--ink-2); font-size: 16px; }
@@ -95,7 +101,7 @@ details p { padding: 0 20px 18px; margin: 0; color: var(--ink-2); }
   body { font-size: 16px; }
   section { padding: 38px 0; }
   .hero { padding-top: 40px; }
-  .grid, .grid.two, .steps, .shots { grid-template-columns: minmax(0, 1fr); }
+  .grid, .grid.two, .grid.three, .steps, .shots { grid-template-columns: minmax(0, 1fr); }
   .btn { width: 100%; text-align: center; }
   .top nav { gap: 2px 16px; }
 }
