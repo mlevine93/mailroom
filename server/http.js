@@ -11,8 +11,8 @@ export function createRouter() {
   const routes = [];
   const add = (method, pattern, handler, opts = {}) => {
     const keys = [];
-    const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
-    routes.push({ method, re, keys, handler, opts });
+    const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
+    routes.push({ method, re, keys, handler, opts, pattern });
   };
   return {
     get: (p, h, o) => add('GET', p, h, o), post: (p, h, o) => add('POST', p, h, o),
@@ -24,7 +24,7 @@ export function createRouter() {
         if (!m) continue;
         const params = {};
         try { r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); }); } catch { continue; }
-        return { handler: r.handler, opts: r.opts, params };
+        return { handler: r.handler, opts: r.opts, params, pattern: r.pattern };
       }
       return null;
     },
@@ -76,8 +76,9 @@ export function cookies(req) {
 
 export function clientIp(req, trustProxy) {
   if (trustProxy) {
-    const f = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    if (f) return f;
+    // The proxy in front of us appends the address it saw, so the LAST entry is the one a visitor cannot forge.
+    const parts = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1];
   }
   return req.socket.remoteAddress || 'unknown';
 }
@@ -85,8 +86,9 @@ export function clientIp(req, trustProxy) {
 // Fixed-window limiter kept in memory. Good enough for one process; it resets on restart.
 export function createLimiter() {
   const hits = new Map();
+  let swept = 0;
   return (key, max, windowMs, now = Date.now()) => {
-    if (hits.size > 50000) for (const [k, v] of hits) if (now - v.start > v.windowMs) hits.delete(k);
+    if (hits.size > 5000 && now - swept > 60e3) { swept = now; for (const [k, v] of hits) if (now - v.start > v.windowMs) hits.delete(k); }
     let h = hits.get(key);
     if (!h || now - h.start > windowMs) { h = { start: now, count: 0, windowMs }; hits.set(key, h); }
     h.count++;
@@ -117,7 +119,9 @@ export function sendJson(res, status, data, headers = {}) {
   res.end(body);
 }
 
+// Public pages (unsubscribe, confirm) run no scripts and load nothing from elsewhere, unless a page asks for more.
+const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; form-action 'self'; base-uri 'none'";
 export function sendHtml(res, status, html, headers = {}) {
-  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': PAGE_CSP, ...headers });
   res.end(html);
 }

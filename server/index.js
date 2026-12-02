@@ -11,12 +11,13 @@ import { adminRoutes } from './routes-admin.js';
 import { publicRoutes } from './routes-public.js';
 import { tickFlows } from './flows.js';
 import { tickCampaigns } from './campaigns.js';
-import { tickSender, recoverInterrupted } from './sender.js';
+import { tickSender, recoverInterrupted, pruneBodies } from './sender.js';
 import { normEmail, validEmail } from './audience.js';
 import { accountRoutes, canSeeBrand } from './accounts.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SESSION_MS = 30 * 86400e3;
+const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return ''; } })();
 const COOKIE = 'mailroom_session';
 
 export function loadConfig(env = process.env) {
@@ -40,7 +41,13 @@ export function loadConfig(env = process.env) {
     // No secret supplied: keep one beside the database so links and stored keys survive restarts.
     fs.mkdirSync(dataDir, { recursive: true });
     const file = path.join(dataDir, 'secret.key');
-    if (!fs.existsSync(file)) fs.writeFileSync(file, rand(48), { mode: 0o600 });
+    if (!fs.existsSync(file)) {
+      // A database without its key means a half-restored backup: saved sending keys and links in sent mail would silently break.
+      if (fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0 && env.ALLOW_NEW_SECRET !== '1') {
+        throw new Error(`Found a database at ${dbPath} but no secret.key beside it. Restore secret.key from the same backup. To start anyway with a new key (saved sending keys must then be re-entered), set ALLOW_NEW_SECRET=1.`);
+      }
+      fs.writeFileSync(file, rand(48), { mode: 0o600 });
+    }
     secret = fs.readFileSync(file, 'utf8').trim();
   }
   return {
@@ -58,7 +65,7 @@ export function loadConfig(env = process.env) {
 export function createApp(cfg, overrides = {}) {
   const app = {
     cfg, db: overrides.db || openDb(cfg.dbFile), secrets: makeSecrets(cfg.secret),
-    now: overrides.now || (() => Date.now()), providers: overrides.providers,
+    now: overrides.now || (() => Date.now()), providers: overrides.providers, smsProviders: overrides.smsProviders,
     log: overrides.log || ((...a) => console.log(new Date().toISOString(), ...a)),
   };
   const { db } = app;
@@ -91,7 +98,12 @@ export function createApp(cfg, overrides = {}) {
 
   // ---- sign-in ----
   // For the host's health check: answers once the database is open.
-  router.get('/api/health', () => ({ ok: !!db.get('SELECT 1 AS ok').ok }), { public: true });
+  // Also says whether the background worker (which sends mail and moves automations along) is still ticking.
+  router.get('/api/health', ({ res }) => {
+    const stale = app.lastTick && app.now() - app.lastTick > Math.max(60e3, cfg.tickMs * 6);
+    if (stale) res.statusCode = 503;
+    return { ok: !!db.get('SELECT 1 AS ok').ok && !stale, version: VERSION, worker: stale ? 'stalled' : 'ok' };
+  }, { public: true });
   router.get('/api/session', ({ req }) => {
     const s = session(req);
     const setupNeeded = !db.get('SELECT 1 AS x FROM users LIMIT 1');
@@ -114,10 +126,13 @@ export function createApp(cfg, overrides = {}) {
     return { ok: true, csrf: startSession(res, id) };
   }, { public: true, limit: [10, 15 * 60e3] });
   router.post('/api/login', ({ body, res }) => {
-    const u = db.get('SELECT * FROM users WHERE email = ?', normEmail(body.email));
+    // Wrong guesses are counted per account too, so trying from many addresses does not get more tries.
+    const who = normEmail(body.email).slice(0, 254);
+    if (!limiter(`login-account:${who}`, 12, 15 * 60e3, app.now())) { app.log('sign-in locked for 15 minutes after repeated failures', who); fail(429, 'Too many tries for this account. Wait 15 minutes and try again.'); }
+    const u = db.get('SELECT * FROM users WHERE email = ?', who);
     // Same work and same answer whether or not the account exists.
     const ok = verifyPassword(body.password, u?.pass_hash || 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$' + 'A'.repeat(86) + '==') && !!u;
-    if (!ok) fail(401, 'That email and password do not match.');
+    if (!ok) { app.log('failed sign-in', who); fail(401, 'That email and password do not match.'); }
     return { ok: true, csrf: startSession(res, u.id) };
   }, { public: true, limit: [10, 15 * 60e3] });
   router.post('/api/logout', ({ req, res }) => {
@@ -144,8 +159,10 @@ export function createApp(cfg, overrides = {}) {
 
   async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
-    const pathname = url.pathname;
+    // One spelling per address: "/api/login/" is "/api/login", so no check can be dodged with a trailing slash.
+    const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') || '/' : url.pathname;
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
     res.setHeader('Referrer-Policy', 'same-origin');
     const found = router.match(req.method, pathname);
     if (!found) {
@@ -159,7 +176,7 @@ export function createApp(cfg, overrides = {}) {
     if (!found.opts.frame) res.setHeader('X-Frame-Options', 'DENY');
     const ip = clientIp(req, cfg.trustProxy);
     const [max, windowMs] = found.opts.limit || [0, 0];
-    if (max && !limiter(`${req.method}:${pathname.split('/').slice(0, 4).join('/')}:${ip}`, max, windowMs, app.now())) {
+    if (max && !limiter(`${req.method}:${found.pattern}:${ip}`, max, windowMs, app.now())) {
       return sendJson(res, 429, { error: 'Too many requests. Wait a minute and try again.' }, { 'Retry-After': '60' });
     }
     let user = null;
@@ -169,7 +186,7 @@ export function createApp(cfg, overrides = {}) {
       if (req.method !== 'GET') {
         // Cross-site request forgery guard: the page must echo the token it was given, and the request must come from our own origin.
         const origin = req.headers.origin;
-        if (origin && origin !== cfg.publicUrl && new URL(origin).host !== req.headers.host) return sendJson(res, 403, { error: 'Request blocked.' });
+        if (origin && !sameOrigin(req)) return sendJson(res, 403, { error: 'Request blocked.' });
         if (req.headers['x-csrf'] !== user.csrf) return sendJson(res, 403, { error: 'Your session expired. Reload the page.' });
       }
       if (found.opts.owner && user.role !== 'owner') return sendJson(res, 403, { error: 'Only the owner can do that.' });
@@ -178,10 +195,11 @@ export function createApp(cfg, overrides = {}) {
       // API calls must be JSON. A plain web form on another site cannot send that, which shuts the door on forged requests,
       // and "false" can never arrive as a text value that reads as true.
       const hasBody = Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'];
-      if (hasBody && !String(req.headers['content-type'] || '').toLowerCase().includes('application/json')) return sendJson(res, 415, { error: 'Send JSON (Content-Type: application/json).' });
+      if (hasBody && !/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] || '').trim())) return sendJson(res, 415, { error: 'Send JSON (Content-Type: application/json).' });
       if ((['/api/setup', '/api/login', '/api/logout'].includes(pathname) || pathname.startsWith('/api/invite/')) && !sameOrigin(req)) return sendJson(res, 403, { error: 'Request blocked.' });
     }
-    const body = await parseBody(req, pathname.includes('/import') ? 25 * 1024 * 1024 : 2 * 1024 * 1024);
+    // Only the signed-in import routes take a big file. Everything the public can reach is kept small.
+    const body = await parseBody(req, found.opts.big && !found.opts.public ? 25 * 1024 * 1024 : found.opts.public ? 256 * 1024 : 2 * 1024 * 1024);
     if (!found.opts.public) {
       const again = session(req);
       if (!again || again.user_id !== user.user_id) return sendJson(res, 401, { error: 'Please sign in.' });
@@ -213,9 +231,11 @@ export function createApp(cfg, overrides = {}) {
     if (ticking) return;
     ticking = true;
     try {
+      app.lastTick = app.now();
       tickCampaigns(app);
       tickFlows(app);
       await tickSender(app);
+      pruneBodies(app);
     } catch (e) {
       app.log('worker tick failed', e.stack || e.message);
     } finally {
@@ -233,7 +253,11 @@ export function createApp(cfg, overrides = {}) {
     },
     async stop() {
       clearInterval(timer);
-      await new Promise((resolve) => server.close(resolve));
+      app.stopping = true;
+      // Let a send that is already on the wire finish and be recorded, so a restart never marks a delivered message as failed.
+      for (let i = 0; ticking && i < 250; i++) await new Promise((r) => setTimeout(r, 100));
+      server.closeIdleConnections?.();
+      await new Promise((resolve) => { server.close(resolve); setTimeout(resolve, 3000).unref(); });
       if (!overrides.db) db.close();
     },
   };
@@ -243,6 +267,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* no .env file, which is fine */ }
   const cfg = loadConfig();
   const instance = createApp(cfg);
+  instance.server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') console.error(`Port ${cfg.port} is already in use. Another copy may be running. Stop it, or start this one on another port: PORT=4456 node server/index.js`);
+    else console.error(e.message);
+    process.exit(1);
+  });
   instance.start().then(() => {
     console.log(`Own Your Email is running at ${cfg.publicUrl}  (data: ${cfg.dataDir})`);
     if (cfg.isLocal) console.log('Running locally: brands stay in test mode until PUBLIC_URL points at a public address.');

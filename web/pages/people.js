@@ -4,9 +4,9 @@ import { rerender } from '../app.js';
 import { showMessage } from './main.js';
 
 function importDialog(lists) {
-  const v = { csv: '', mapping: [], list_id: lists[0]?.id || 0, consent: false, consent_source: '', trigger_flows: false };
+  const v = { csv: '', mapping: [], list_id: lists[0]?.id || 0, consent: false, sms_consent: false, consent_source: '', trigger_flows: false };
   const stage = h('div', { class: 'stack' });
-  const MAP = [['email', 'Email address'], ['first_name', 'First name'], ['last_name', 'Last name'], ['consent', 'Subscribed / unsubscribed'], ['prop', 'Keep as a custom detail'], ['skip', 'Skip']];
+  const MAP = [['email', 'Email address'], ['first_name', 'First name'], ['last_name', 'Last name'], ['consent', 'Subscribed / unsubscribed'], ['phone', 'Mobile number'], ['sms_consent', 'Agreed to texts (yes / no)'], ['prop', 'Keep as a custom detail'], ['skip', 'Skip']];
   const m = modal({ title: 'Import people', size: 'wide', body: stage });
   const pick = () => fill(stage, 
     h('p', {}, 'Upload a CSV file, such as an export from another email tool. The first row should be column names.'),
@@ -30,6 +30,9 @@ function importDialog(lists) {
         check('Yes, they signed up for marketing email', v.consent, (x) => { v.consent = x; }, 'Leave this off if you are not sure. People without consent can still get order and account emails, never marketing.'),
         field('Where they signed up (kept as your record)', input('', (x) => { v.consent_source = x; }, { placeholder: 'e.g. website footer form, 2024 to 2026' })),
         h('small', {}, hasConsentCol() ? 'A subscribed / unsubscribed column in the file decides row by row and wins over the tick box.' : 'Anyone already unsubscribed here stays unsubscribed.')),
+      p.mapping.includes('phone') ? h('div', { class: 'card stack' }, h('h3', {}, 'Did these people agree to get marketing texts at these numbers?'),
+        check('Yes, each of them agreed to marketing texts from this brand', v.sms_consent, (x) => { v.sms_consent = x; }, 'Having someone\'s number is not permission to text them. US law needs their written agreement to marketing texts. Leave this off if you are not sure; you can still keep the numbers.'),
+        h('small', {}, 'An "agreed to texts" column in the file decides row by row and wins over the tick box.')) : null,
       check('Start automations for these people', v.trigger_flows, (x) => { v.trigger_flows = x; }, 'Off is right for existing subscribers. Turn it on only if these are new sign-ups who should get your welcome series now.'),
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: pick }, 'Back'), h('div', { class: 'grow' }),
         h('button', { class: 'btn primary', onclick: act(async () => {
@@ -37,6 +40,7 @@ function importDialog(lists) {
           fill(stage, h('h3', {}, 'Import finished'),
             h('dl', { class: 'kv' }, h('dt', {}, 'New people'), h('dd', {}, num(r.created)), h('dt', {}, 'Updated'), h('dd', {}, num(r.updated)), h('dt', {}, 'Added to the list'), h('dd', {}, num(r.added_to_list)),
               h('dt', {}, 'Kept unsubscribed'), h('dd', {}, num(r.unsubscribed_kept)), h('dt', {}, 'Repeated in the file'), h('dd', {}, num(r.duplicates)),
+              r.bad_phones ? [h('dt', {}, 'Mobile numbers that did not look right (left blank)'), h('dd', {}, num(r.bad_phones))] : null,
               h('dt', {}, 'Bad email, skipped'), h('dd', {}, r.invalid ? `${num(r.invalid)} (rows ${r.invalid_rows.join(', ')}${r.invalid > r.invalid_rows.length ? '…' : ''})` : '0')),
             h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: () => { m.close(); rerender(); } }, 'Done')));
         }) }, `Import ${num(p.count)} rows`)));
@@ -45,18 +49,22 @@ function importDialog(lists) {
 }
 
 function addPersonDialog(lists) {
-  const v = { email: '', first_name: '', last_name: '', consent: false, lists: [], trigger_flows: true };
+  const v = { email: '', first_name: '', last_name: '', phone: '', consent: false, sms_consent: false, lists: [], trigger_flows: true };
   const m = modal({
     title: 'Add a person',
     body: h('div', { class: 'stack' }, field('Email', input('', (x) => { v.email = x; }, { type: 'email' })),
       h('div', { class: 'grid cols-2' }, field('First name', input('', (x) => { v.first_name = x; })), field('Last name', input('', (x) => { v.last_name = x; }))),
       check('They asked to get marketing email', false, (x) => { v.consent = x; }),
+      field('Mobile number (optional)', input('', (x) => { v.phone = x; }, { type: 'tel', placeholder: '(555) 555-0142' })),
+      check('They agreed to get marketing texts at this number', false, (x) => { v.sms_consent = x; }),
       lists.length ? h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, 'Add to lists'), lists.map((l) => check(l.name, false, (x) => { v.lists = x ? [...v.lists, l.id] : v.lists.filter((i) => i !== l.id); }))) : null,
       check('Start any automation tied to those lists', true, (x) => { v.trigger_flows = x; })),
     actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
       h('button', { class: 'btn primary', onclick: act(async () => { const r = await api('POST', B('/profiles'), v); m.close(); go(`/b/${state.brand.id}/people/${r.profile.id}`); }) }, 'Add')],
   });
 }
+
+const smsPill = (p) => (p.sms_status === 'subscribed' ? pill('subscribed', 'Agreed to texts') : p.sms_status === 'unsubscribed' ? pill('unsubscribed', 'Opted out of texts') : pill('none', 'No text consent'));
 
 export async function peoplePage() {
   const { lists, segments } = await api('GET', B('/lists'));
@@ -66,9 +74,9 @@ export async function peoplePage() {
     const d = await api('GET', B(`/profiles?q=${encodeURIComponent(q.q)}&status=${q.status}&list=${q.list}&segment=${q.segment}&page=${q.page}`));
     const open = (p) => go(`/b/${state.brand.id}/people/${p.id}`);
     fill(table, d.rows.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['Email', 'Name', 'Status', 'Added'].map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['Email', 'Name', 'Email status', 'Texts', 'Added'].map((x) => h('th', {}, x)))),
       h('tbody', {}, d.rows.map((p) => h('tr', { class: 'click', tabindex: '0', onclick: () => open(p), onkeydown: (e) => { if (e.key === 'Enter') open(p); } },
-        h('td', {}, p.email), h('td', {}, [p.first_name, p.last_name].filter(Boolean).join(' ') || h('span', { class: 'muted' }, '–')), h('td', {}, pill(p.status)), h('td', {}, day(p.created_at))))))
+        h('td', {}, p.email), h('td', {}, [p.first_name, p.last_name].filter(Boolean).join(' ') || h('span', { class: 'muted' }, '–')), h('td', {}, pill(p.status)), h('td', {}, p.phone ? smsPill(p) : h('span', { class: 'muted' }, '–')), h('td', {}, day(p.created_at))))))
       : q.q || q.status || q.list || q.segment ? empty('Nobody matches', 'Try a different search or filter.')
         : empty('No people yet', 'Import your subscribers, add someone by hand, or connect your website so sign-ups arrive on their own.', h('button', { class: 'btn primary', onclick: () => importDialog(lists) }, 'Import people')),
     d.rows.length ? pager(d, (p) => { q.page = p; load(); }) : null);
@@ -81,7 +89,7 @@ export async function peoplePage() {
       h('a', { class: 'btn', href: B('/profiles.csv') }, 'Export'), h('button', { class: 'btn', onclick: () => importDialog(lists) }, 'Import'),
       h('button', { class: 'btn primary', onclick: () => addPersonDialog(lists) }, icon('plus'), 'Add a person')),
     h('div', { class: 'row' },
-      h('div', { class: 'grow' }, input('', (x) => { q.q = x; clearTimeout(t); t = setTimeout(reload, 250); }, { type: 'search', placeholder: 'Search by email or name', 'aria-label': 'Search people', style: 'margin:0' })),
+      h('div', { class: 'grow' }, input('', (x) => { q.q = x; clearTimeout(t); t = setTimeout(reload, 250); }, { type: 'search', placeholder: 'Search by email, name or number', 'aria-label': 'Search people', style: 'margin:0' })),
       select([['', 'Any status'], ['subscribed', 'Subscribed'], ['none', 'No consent yet'], ['unsubscribed', 'Unsubscribed'], ['bounced', 'Bounced'], ['complained', 'Reported spam']], '', (x) => { q.status = x; reload(); }, { class: 'inline', 'aria-label': 'Status' }),
       select([['', 'Any list'], ...lists.map((l) => [l.id, l.name])], '', (x) => { q.list = x; q.segment = ''; reload(); }, { class: 'inline', 'aria-label': 'List' }),
       segments.length ? select([['', 'Any segment'], ...segments.map((s) => [s.id, s.name])], '', (x) => { q.segment = x; reload(); }, { class: 'inline', 'aria-label': 'Segment' }) : null),
@@ -96,7 +104,7 @@ export async function profilePage(id) {
   const notOn = lists.filter((l) => !d.lists.some((x) => x.id === l.id));
   const items = [
     ...d.events.map((e) => ({ ts: e.ts, el: h('span', {}, h('b', {}, e.name), e.value != null ? ` $${Number(e.value).toFixed(2)}` : '', Object.keys(e.props).length ? h('small', { style: { display: 'block' } }, Object.entries(e.props).filter(([k]) => k !== 'message_id').map(([k, v]) => `${k}: ${v}`).join(' · ').slice(0, 200)) : null) })),
-    ...d.messages.filter((m) => m.status !== 'sent').map((m) => ({ ts: m.sent_at || m.created_at, el: h('span', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showMessage(m.id); } }, m.subject || 'Email'), ' ', pill(m.status), m.reason ? h('small', { style: { display: 'block' } }, m.reason) : null) })),
+    ...d.messages.filter((m) => m.status !== 'sent').map((m) => ({ ts: m.sent_at || m.created_at, el: h('span', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showMessage(m.id); } }, (m.channel === 'sms' ? 'Text: ' : '') + (m.subject || (m.channel === 'sms' ? 'message' : 'Email'))), ' ', pill(m.status), m.reason ? h('small', { style: { display: 'block' } }, m.reason) : null) })),
   ].sort((a, b) => b.ts - a.ts);
   const editProps = () => {
     const rows = props.map(([k, v]) => ({ k, v: String(v) }));
@@ -105,10 +113,11 @@ export async function profilePage(id) {
       h('button', { class: 'btn ghost small', 'aria-label': 'Remove', onclick: () => { rows.splice(i, 1); draw(); } }, icon('x')))),
     h('div', {}, h('button', { class: 'btn small', onclick: () => { rows.push({ k: '', v: '' }); draw(); } }, icon('plus'), 'Add a detail')));
     draw();
-    const v = { first_name: p.first_name, last_name: p.last_name };
+    const v = { first_name: p.first_name, last_name: p.last_name, phone: p.phone || '' };
     const m = modal({
       title: 'Edit details',
-      body: h('div', { class: 'stack' }, h('div', { class: 'grid cols-2' }, field('First name', input(p.first_name, (x) => { v.first_name = x; })), field('Last name', input(p.last_name, (x) => { v.last_name = x; }))), h('h3', {}, 'Custom details'), list),
+      body: h('div', { class: 'stack' }, h('div', { class: 'grid cols-2' }, field('First name', input(p.first_name, (x) => { v.first_name = x; })), field('Last name', input(p.last_name, (x) => { v.last_name = x; }))),
+        field('Mobile number', input(p.phone || '', (x) => { v.phone = x; }, { type: 'tel', placeholder: '(555) 555-0142' }), 'Changing the number clears their agreement to texts: the new number has not agreed to anything yet.'), h('h3', {}, 'Custom details'), list),
       actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
         h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B('/profiles/' + id), { ...v, props: Object.fromEntries(rows.filter((r) => r.k.trim()).map((r) => [r.k.trim(), r.v])) }); m.close(); rerender(); }) }, 'Save')],
     });
@@ -138,7 +147,12 @@ export async function profilePage(id) {
       h('div', { class: 'stack' },
         h('div', { class: 'card' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Details'), h('button', { class: 'btn small', onclick: editProps }, 'Edit')), h('div', { class: 'sp' }),
           h('dl', { class: 'kv' }, h('dt', {}, 'Added'), h('dd', {}, when(p.created_at)),
-            h('dt', {}, 'Consent'), h('dd', {}, p.consent_at ? `${day(p.consent_at)} · ${p.consent_source || 'source not recorded'}` : 'None on record'),
+            h('dt', {}, 'Email consent'), h('dd', {}, p.consent_at ? `${day(p.consent_at)} · ${p.consent_source || 'source not recorded'}` : 'None on record'),
+            h('dt', {}, 'Mobile'), h('dd', {}, p.phone || 'None on file'),
+            p.phone ? [h('dt', {}, 'Texts'), h('dd', {}, smsPill(p), p.sms_consent_at && p.sms_status === 'subscribed' ? ` ${day(p.sms_consent_at)} · ${p.sms_consent_source || 'source not recorded'}` : '', ' ',
+              p.sms_status === 'subscribed' ? h('button', { class: 'btn ghost small', onclick: patch({ sms_status: 'unsubscribed' }, 'Opted out of texts.') }, 'Opt out')
+                : p.sms_status === 'none' ? h('button', { class: 'btn ghost small', onclick: act(async () => { if (await confirmBox('Mark as agreed to texts?', `Only do this if this person gave you written agreement to get marketing texts from this brand at ${p.phone}. It is recorded as confirmed by you.`, { label: 'They agreed, opt them in' })) await patch({ sms_status: 'subscribed', sms_phone: p.phone }, 'Opted in to texts.')(); }) }, 'They agreed…')
+                  : h('small', {}, 'Only they can opt back in, by texting START.'))] : null,
             props.map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]))),
         h('div', { class: 'card' }, h('h2', {}, 'Lists'),
           d.lists.length ? h('ul', { class: 'plain' }, d.lists.map((l) => h('li', { class: 'row', style: { padding: '5px 0' } }, h('span', { class: 'grow' }, l.name, h('small', {}, ` · joined ${day(l.added_at)}`)),

@@ -78,39 +78,42 @@ export function showMessage(id) {
   return act(async () => {
     const d = await api('GET', B('/messages/' + id));
     const m = d.message;
-    const frame = h('iframe', { sandbox: '', title: 'Email', srcdoc: m.html || '<p style="font-family:sans-serif;color:#666;padding:20px">This email has not been written out yet. It is built at the moment it sends.</p>', style: { width: '100%', height: '520px', border: '1px solid var(--line)', borderRadius: '10px' } });
+    const isText = m.channel === 'sms';
+    const frame = isText ? h('div', { class: 'sms-phone', style: { margin: '0 auto' } }, h('div', { class: 'sms-bubble' }, m.text || 'This text has not been written out yet. It is built at the moment it sends.')) : h('iframe', { sandbox: '', title: 'Email', srcdoc: m.html || '<p style="font-family:sans-serif;color:#666;padding:20px">This email has not been written out yet. It is built at the moment it sends.</p>', style: { width: '100%', height: '520px', border: '1px solid var(--line)', borderRadius: '10px' } });
     const box = modal({
-      title: m.subject || '(not built yet)', size: 'wide',
+      title: isText ? 'Text message' : m.subject || '(not built yet)', size: 'wide',
       body: h('div', { class: 'stack' },
-        h('dl', { class: 'kv' }, h('dt', {}, 'To'), h('dd', {}, m.to_email), h('dt', {}, 'Status'), h('dd', {}, pill(m.status), m.reason ? ' ' + m.reason : ''),
+        h('dl', { class: 'kv' }, h('dt', {}, 'To'), h('dd', {}, isText ? m.to_phone || m.to_email : m.to_email), h('dt', {}, 'Status'), h('dd', {}, pill(m.status), m.reason ? ' ' + m.reason : ''),
           h('dt', {}, m.status === 'queued' ? 'Sends' : 'When'), h('dd', {}, when(m.status === 'queued' ? m.send_after : m.sent_at || m.created_at)),
-          h('dt', {}, 'Opened'), h('dd', {}, m.opened_at ? `${when(m.opened_at)} (${m.opens}×)` : 'Not yet'), h('dt', {}, 'Clicked'), h('dd', {}, m.clicked_at ? `${when(m.clicked_at)} (${m.clicks}×)` : 'Not yet')),
+          isText ? [h('dt', {}, 'Delivered'), h('dd', {}, d.events.some((e) => e.type === 'delivered') ? 'Yes, the carrier confirmed it' : m.status === 'sent' ? 'Handed to the carrier; no confirmation yet' : '–')]
+            : [h('dt', {}, 'Opened'), h('dd', {}, m.opened_at ? `${when(m.opened_at)} (${m.opens}×)` : 'Not yet'), h('dt', {}, 'Clicked'), h('dd', {}, m.clicked_at ? `${when(m.clicked_at)} (${m.clicks}×)` : 'Not yet')]),
         d.events.filter((e) => e.type === 'click').length ? h('div', { class: 'note' }, 'Clicked: ', [...new Set(d.events.filter((e) => e.type === 'click').map((e) => e.url))].slice(0, 5).join(', ')) : null,
         frame),
-      actions: [m.status === 'queued' ? h('button', { class: 'btn danger', onclick: act(async () => { await api('POST', B(`/messages/${id}/cancel`), {}); box.close(); toast('Cancelled.'); rerender(); }) }, 'Cancel this email') : null,
+      actions: [m.status === 'queued' ? h('button', { class: 'btn danger', onclick: act(async () => { await api('POST', B(`/messages/${id}/cancel`), {}); box.close(); toast('Cancelled.'); rerender(); }) }, isText ? 'Cancel this text' : 'Cancel this email') : null,
         h('button', { class: 'btn', onclick: () => box.close() }, 'Close')],
     });
   })();
 }
 
 export async function outboxPage() {
-  const q = { status: '', kind: '', page: 1 };
+  const q = { status: '', kind: '', channel: '', page: 1 };
   const table = h('div', { class: 'card flush' });
   async function load() {
-    const d = await api('GET', B(`/messages?status=${q.status}&kind=${q.kind}&page=${q.page}`));
+    const d = await api('GET', B(`/messages?status=${q.status}&kind=${q.kind}&channel=${q.channel}&page=${q.page}`));
     fill(table, d.rows.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['To', 'Subject', 'From', 'Status', 'When'].map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['To', 'Message', 'From', 'Status', 'When'].map((x) => h('th', {}, x)))),
       h('tbody', {}, d.rows.map((m) => h('tr', { class: 'click', tabindex: '0', onclick: () => showMessage(m.id), onkeydown: (e) => { if (e.key === 'Enter') showMessage(m.id); } },
-        h('td', {}, m.to_email), h('td', {}, m.subject || h('span', { class: 'muted' }, 'Built when it sends')),
+        h('td', {}, m.channel === 'sms' ? m.to_phone || m.to_email : m.to_email), h('td', {}, m.channel === 'sms' ? [h('span', { class: 'pill' }, 'Text'), ' '] : null, m.subject || h('span', { class: 'muted' }, 'Built when it sends')),
         h('td', {}, m.kind === 'campaign' ? `Campaign: ${m.campaign_name || 'deleted'}` : m.kind === 'flow' ? `Automation: ${m.flow_name || 'deleted'}` : 'Test'),
         h('td', {}, pill(m.status), m.status === 'failed' || m.status === 'skipped' ? h('small', { style: { display: 'block' } }, m.reason) : null),
-        h('td', {}, m.status === 'queued' ? `sends ${ago(m.send_after)}` : ago(m.sent_at || m.created_at)))))) : empty('Nothing here yet', 'Every email, sent or held in test mode, is listed here with the exact content.'),
+        h('td', {}, m.status === 'queued' ? `sends ${ago(m.send_after)}` : ago(m.sent_at || m.created_at)))))) : empty('Nothing here yet', 'Every email and text, sent or held in test mode, is listed here with the exact content.'),
     d.rows.length ? pager(d, (p) => { q.page = p; load(); }) : null);
   }
   await load();
   const filter = (key, options) => select(options, q[key], (v) => { q[key] = v; q.page = 1; load().catch((e) => toast(e.message, true)); }, { class: 'inline', 'aria-label': key });
   return h('div', { class: 'stack' },
-    pagehead('Outbox', 'Every email this brand has sent, is about to send, or wrote out in test mode.',
+    pagehead('Outbox', 'Every email and text this brand has sent, is about to send, or wrote out in test mode.',
+      filter('channel', [['', 'Email and text'], ['email', 'Email'], ['sms', 'Text']]),
       filter('status', [['', 'Any status'], ['sent', 'Sent'], ['dry', 'Test mode'], ['queued', 'Waiting'], ['failed', 'Failed'], ['skipped', 'Skipped']]),
       filter('kind', [['', 'Any source'], ['campaign', 'Campaigns'], ['flow', 'Automations'], ['test', 'Tests']])),
     table);
@@ -119,7 +122,7 @@ export async function outboxPage() {
 export async function formsPage() {
   const [{ forms }, { lists }] = await Promise.all([api('GET', B('/forms')), api('GET', B('/lists'))]);
   const edit = (f) => {
-    const v = f ? { name: f.name, list_id: f.list_id, config: { ...f.config } } : { name: 'Sign-up form', list_id: lists[0]?.id, config: { headline: `Get email from ${state.brand.name}`, text: '', button: 'Sign up', success: 'You are on the list.', ask_name: false, consent_text: '' } };
+    const v = f ? { name: f.name, list_id: f.list_id, config: { ...f.config } } : { name: 'Sign-up form', list_id: lists[0]?.id, config: { headline: `Get email from ${state.brand.name}`, text: '', button: 'Sign up', success: 'You are on the list.', ask_name: false, consent_text: '', double_optin: true } };
     const c = v.config;
     const m = modal({
       title: f ? 'Edit form' : 'New sign-up form',
@@ -128,7 +131,9 @@ export async function formsPage() {
         field('Headline', input(c.headline, (x) => { c.headline = x; })), field('Text under the headline', textarea(c.text, (x) => { c.text = x; }, { rows: 2 })),
         h('div', { class: 'grid cols-2' }, field('Button', input(c.button, (x) => { c.button = x; })), field('After they sign up', input(c.success, (x) => { c.success = x; }))),
         field('Small print', input(c.consent_text, (x) => { c.consent_text = x; }, { placeholder: `You will get email from ${state.brand.name}. Unsubscribe any time.` }), 'Says what they are agreeing to. This is your record of consent.'),
-        check('Also ask for a first name', c.ask_name, (x) => { c.ask_name = x; })),
+        check('Ask people to confirm by email first (recommended)', c.double_optin, (x) => { c.double_optin = x; }, 'They get one email with a button to press, and join the list only after pressing it. This keeps typos and fake sign-ups off your list. In test mode that email is written to the Outbox.'),
+        check('Also ask for a first name', c.ask_name, (x) => { c.ask_name = x; }),
+        check('Also offer text messages', c.ask_phone, (x) => { c.ask_phone = x; }, 'Adds an optional mobile number and an unticked box people must tick to agree to marketing texts, with the standard wording US carriers expect.')),
       actions: [f ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox('Delete this form?', 'The link and any embed of it will stop working.', { label: 'Delete', danger: true })) { await api('DELETE', B('/forms/' + f.id)); m.close(); rerender(); } }) }, 'Delete') : null,
         h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
         h('button', { class: 'btn primary', onclick: act(async () => { await api(f ? 'PATCH' : 'POST', B('/forms' + (f ? '/' + f.id : '')), v); m.close(); rerender(); }) }, 'Save')],

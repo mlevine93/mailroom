@@ -56,7 +56,7 @@ test('smtp: a dropped connection after the message is handed over is flagged as 
   });
   const port = await new Promise((res) => server.listen(0, '127.0.0.1', () => res(server.address().port)));
   try {
-    await assert.rejects(sendSmtp({ host: '127.0.0.1', port, secure: 'none' }, { from: 'a@b.co', to: 'c@d.co', subject: 's', html: 'h', text: 't' }), (e) => e.ambiguous === true);
+    await assert.rejects(sendSmtp({ allowPrivate: true, host: '127.0.0.1', port, secure: 'none' }, { from: 'a@b.co', to: 'c@d.co', subject: 's', html: 'h', text: 't' }), (e) => e.ambiguous === true);
   } finally { server.close(); }
 });
 
@@ -65,7 +65,7 @@ test('smtp: will not sign in over an unencrypted connection to a remote host', a
   const server = net.createServer((sock) => { sock.on('error', () => {}); sock.write('220 x\r\n'); sock.on('data', () => sock.write('250 AUTH PLAIN\r\n')); });
   const port = await new Promise((res) => server.listen(0, '127.0.0.1', () => res(server.address().port)));
   try {
-    await assert.rejects(sendSmtp({ host: 'localhost.', port, secure: '', user: 'u', pass: 'p' }, { from: 'a@b.co', to: 'c@d.co', subject: 's', html: 'h', text: 't' }), /unencrypted/);
+    await assert.rejects(sendSmtp({ allowPrivate: true, host: 'localhost.', port, secure: '', user: 'u', pass: 'p' }, { from: 'a@b.co', to: 'c@d.co', subject: 's', html: 'h', text: 't' }), /unencrypted/);
   } finally { server.close(); }
 });
 

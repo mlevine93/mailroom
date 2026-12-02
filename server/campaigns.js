@@ -9,7 +9,7 @@ export function cleanAudience(a) {
 }
 
 // Who would get this campaign right now. Only people with marketing consent, never suppressed addresses.
-export function audienceProfiles(app, brandId, audienceJson) {
+export function audienceProfiles(app, brandId, audienceJson, channel = 'email') {
   const a = cleanAudience(typeof audienceJson === 'string' ? parse(audienceJson, {}) : audienceJson);
   const { db } = app;
   const pick = new Map();
@@ -31,7 +31,11 @@ export function audienceProfiles(app, brandId, audienceJson) {
   }
   const suppressed = new Set(db.all('SELECT email FROM suppressions WHERE brand_id = ?', brandId).map((r) => r.email));
   const all = [...pick.values()];
-  const eligible = all.filter((p) => p.status === 'subscribed' && !suppressed.has(p.email));
+  const phones = new Set();
+  const eligible = channel === 'sms'
+    // Two people on file with the same number still get one text between them.
+    ? all.filter((p) => p.sms_status === 'subscribed' && !!p.phone && !phones.has(p.phone) && phones.add(p.phone))
+    : all.filter((p) => p.status === 'subscribed' && !suppressed.has(p.email));
   return { eligible, total: all.length, left_out: all.length - eligible.length };
 }
 
@@ -48,8 +52,8 @@ export function tickCampaigns(app) {
       continue;
     }
     db.tx(() => {
-      const { eligible } = audienceProfiles(app, c.brand_id, c.audience);
-      for (const p of eligible) enqueue(app, { brand_id: c.brand_id, profile_id: p.id, kind: 'campaign', campaign_id: c.id, to_email: p.email });
+      const { eligible } = audienceProfiles(app, c.brand_id, c.audience, c.channel);
+      for (const p of eligible) enqueue(app, { brand_id: c.brand_id, profile_id: p.id, kind: 'campaign', channel: c.channel === 'sms' ? 'sms' : 'email', campaign_id: c.id, to_email: p.email, to_phone: c.channel === 'sms' ? p.phone : '' });
       db.run(`UPDATE campaigns SET status = 'sending', started_at = ? WHERE id = ?`, now, c.id);
     });
   }

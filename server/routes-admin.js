@@ -1,14 +1,18 @@
 // Everything the signed-in owner can do. Every brand route is under /api/admin/b/:bid and only touches that brand's rows.
+import fs from 'node:fs';
+import path from 'node:path';
 import { fail } from './http.js';
 import { parse } from './db.js';
 import { rand, sha } from './crypto.js';
 import { upsertProfile, addToList, trackEvent, unsubscribe, getProfile, normEmail, validEmail } from './audience.js';
 import { cleanRules, matchProfiles } from './rules.js';
-import { cleanSteps, cleanTrigger, flowStats, walkSteps, cleanReplyTo } from './flows.js';
+import { cleanSteps, cleanTrigger, flowStats, walkSteps, cleanReplyTo, findStep } from './flows.js';
 import { cleanAudience, audienceProfiles, campaignStats } from './campaigns.js';
 import { buildEmail, contextFor, themeOf, cleanBlocks, renameSignatureTags, renameInBlocks, DEFAULT_THEME } from './render.js';
 import { cleanRichHtml, cleanSigName } from '../web/richtext.js';
-import { PROVIDERS, sendTest, withSignatures } from './sender.js';
+import { PROVIDERS, sendTest, sendTestSms, withSignatures, sendingPause } from './sender.js';
+import { SMS_PROVIDERS, smsSettings, smsSegments, renderSms, cleanSmsBody, normPhone } from './sms.js';
+import { smsUnsubscribe } from './audience.js';
 import { previewImport, importPeople, importSuppressions, toCsv } from './csv.js';
 import { checkDomain } from './dns-check.js';
 import { RECIPES } from './recipes.js';
@@ -37,6 +41,17 @@ function brandOut(app, b) {
     ...b, theme: themeOf(b), live: !!b.live, track_opens: !!b.track_opens, track_clicks: !!b.track_clicks,
     provider_config: shown, has_secret: secretKeys.some((k) => !!cfg[k]), has_webhook_secret: !!cfg.webhook_secret,
     webhook_url: `${app.cfg.publicUrl}/hooks/${b.provider === 'none' ? 'resend' : b.provider}/${b.public_key}`,
+    ...smsOut(app, b),
+  };
+}
+
+function smsOut(app, b) {
+  const cfg = app.secrets.decrypt(b.sms_config);
+  const secret = SMS_PROVIDERS[b.sms_provider]?.secret || [];
+  return {
+    sms_provider: b.sms_provider || 'none', sms_settings: smsSettings(b), has_sms_secret: secret.some((k) => !!cfg[k]),
+    sms_config: Object.fromEntries(Object.entries(cfg).map(([k, v]) => [k, secret.includes(k) ? '' : v])),
+    sms_webhook_url: `${app.cfg.publicUrl}/hooks/twilio/${b.public_key}`,
   };
 }
 
@@ -61,6 +76,7 @@ export function adminRoutes(r, app) {
       const flows = db.get(`SELECT COUNT(*) AS n FROM flows WHERE brand_id = ? AND status = 'live'`, b.id).n;
       return { ...brandOut(app, b), stats: { people: s.people, subscribed: s.subscribed || 0, sent: m.sent || 0, dry: m.dry || 0, queued: m.queued || 0, failed: m.failed || 0, live_flows: flows } };
     }),
+    sms_providers: Object.fromEntries(Object.entries(SMS_PROVIDERS).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret }])),
     public_url: app.cfg.publicUrl, local: app.cfg.isLocal, providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret }])),
     default_theme: DEFAULT_THEME,
   }));
@@ -91,11 +107,12 @@ export function adminRoutes(r, app) {
     audit(brand.id, 'brand.export');
     return null;
   });
-  r.post(`${A}/brands/import`, ({ body, user }) => { const out = importBrand(app, body); grantBrand(app, user, out.id); return out; });
+  r.post(`${A}/brands/import`, ({ body, user }) => { const out = importBrand(app, body); grantBrand(app, user, out.id); return out; }, { big: true });
 
   r.patch(B, ({ brand, body }) => {
     const next = { ...brand };
     for (const [k, max] of [['name', 80], ['from_name', 120], ['postal_address', 400], ['website', 300], ['logo_url', 1000]]) if (body[k] != null) next[k] = str(body[k], max).trim();
+    if (next.website && !/^https?:\/\//i.test(next.website)) next.website = 'https://' + next.website.replace(/^\/+/, '');
     if (!next.name) fail(400, 'A brand needs a name.');
     for (const k of ['from_email', 'reply_to']) {
       if (body[k] == null) continue;
@@ -131,27 +148,64 @@ export function adminRoutes(r, app) {
       if (body.provider_config?.webhook_secret && !/^whsec_[A-Za-z0-9+/=]{20,}$/.test(cfg.webhook_secret)) {
         fail(400, 'That webhook signing secret does not look right. Copy it from the webhook page in Resend; it starts with whsec_.');
       }
+      if (body.provider === 'smtp') {
+        // A mail server setting must point at a real mail server, never at this machine or a private network next to it.
+        const host = String(cfg.host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+        const privateHost = !host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal') || host.endsWith('.local') || !host.includes('.') && !host.includes(':')
+          || /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || /^(::1|fe80:|fc|fd)/.test(host);
+        if (privateHost && process.env.ALLOW_PRIVATE_SMTP !== '1') fail(400, 'Enter your mail provider\'s server name, such as smtp.gmail.com. Private and local addresses are not allowed.');
+        if (![25, 465, 587, 2525].includes(Number(cfg.port)) && process.env.ALLOW_PRIVATE_SMTP !== '1') fail(400, 'Use port 465 or 587 (or 25 or 2525 if your provider says so).');
+      }
       if (body.provider === 'resend' && body.provider_config?.api_key && !/^re_\S+$/.test(cfg.api_key)) {
         fail(400, 'That Resend API key does not look right. Resend keys start with re_.');
       }
       next.provider = body.provider;
       next.provider_config = body.provider === 'none' ? '' : app.secrets.encrypt(cfg);
-      if (body.provider === 'none') next.live = 0;
     }
+    if (body.sms_provider != null) {
+      if (body.sms_provider !== 'none' && !SMS_PROVIDERS[body.sms_provider]) fail(400, 'Unknown texting service.');
+      const p = SMS_PROVIDERS[body.sms_provider];
+      const old = brand.sms_provider === body.sms_provider ? app.secrets.decrypt(brand.sms_config) : {};
+      const cfg = {};
+      for (const f of (p?.fields || []).filter((x) => !p.secret.includes(x))) {
+        const v = body.sms_config?.[f];
+        cfg[f] = v != null && String(v) !== '' ? str(v, 200).trim() : old[f] ?? '';
+      }
+      // A saved token is only reused for the same account, so it cannot be pointed somewhere else and read there.
+      const sameAccount = String(cfg.account_sid ?? '') === String(old.account_sid ?? '');
+      for (const f of p?.secret || []) {
+        const v = body.sms_config?.[f];
+        if (v != null && String(v) !== '') cfg[f] = str(v, 200).trim();
+        else if (sameAccount && old[f]) cfg[f] = old[f];
+        else fail(400, 'Enter the Twilio Auth Token.');
+      }
+      if (p) {
+        if (!/^AC[0-9a-f]{32}$/i.test(cfg.account_sid)) fail(400, 'That Account SID does not look right. It starts with AC and is 34 characters long.');
+        if (!/^[0-9a-f]{32}$/i.test(cfg.auth_token)) fail(400, 'That Auth Token does not look right. Copy it from the Twilio console; it is 32 characters long.');
+        if (!/^MG[0-9a-f]{32}$/i.test(cfg.from)) {
+          cfg.from = normPhone(cfg.from, smsSettings({ sms_settings: body.sms_settings || brand.sms_settings }).country);
+          if (!cfg.from) fail(400, 'Enter the Twilio phone number texts are sent from (with area code), or a Messaging Service SID starting with MG.');
+        }
+      }
+      next.sms_provider = body.sms_provider;
+      next.sms_config = p ? app.secrets.encrypt(cfg) : '';
+    }
+    if (body.sms_settings && typeof body.sms_settings === 'object') next.sms_settings = JSON.stringify(smsSettings({ sms_settings: { ...parse(brand.sms_settings, {}), ...body.sms_settings } }));
+    if (next.provider === 'none' && next.sms_provider === 'none') next.live = 0;
     if (body.live != null) {
       if (body.live) {
-        if (next.provider === 'none') fail(400, 'Connect a sending service before going live.');
-        if (!next.from_email) fail(400, 'Add a From address before going live.');
-        if (!next.postal_address) fail(400, 'Add your postal address before going live. Marketing email must show one.');
+        if (next.provider === 'none' && next.sms_provider === 'none') fail(400, 'Connect a sending service before going live.');
+        if (next.provider !== 'none' && !next.from_email) fail(400, 'Add a From address before going live.');
+        if (next.provider !== 'none' && !next.postal_address) fail(400, 'Add your postal address before going live. Marketing email must show one.');
         if (app.cfg.isLocal && !app.cfg.allowLocalLive) fail(400, 'This copy is running on your own computer, so unsubscribe links would not work for other people. Put it online (set PUBLIC_URL) before going live.');
       }
       next.live = body.live ? 1 : 0;
       if (!!brand.live !== !!next.live) audit(brand.id, next.live ? 'brand.live' : 'brand.test_mode');
     }
     db.run(
-      `UPDATE brands SET name=?, from_name=?, from_email=?, reply_to=?, postal_address=?, website=?, logo_url=?, theme=?, provider=?, provider_config=?, live=?, rate_per_min=?, track_opens=?, track_clicks=? WHERE id=?`,
+      `UPDATE brands SET name=?, from_name=?, from_email=?, reply_to=?, postal_address=?, website=?, logo_url=?, theme=?, provider=?, provider_config=?, live=?, rate_per_min=?, track_opens=?, track_clicks=?, sms_provider=?, sms_config=?, sms_settings=? WHERE id=?`,
       next.name, next.from_name, next.from_email, next.reply_to, next.postal_address, next.website, next.logo_url, next.theme, next.provider, next.provider_config,
-      next.live, next.rate_per_min, next.track_opens, next.track_clicks, brand.id);
+      next.live, next.rate_per_min, next.track_opens, next.track_clicks, next.sms_provider, next.sms_config, next.sms_settings, brand.id);
     return { brand: brandOut(app, db.get('SELECT * FROM brands WHERE id = ?', brand.id)) };
   });
 
@@ -225,7 +279,7 @@ export function adminRoutes(r, app) {
     }
     const where = ['p.brand_id = ?'];
     const args = [brand.id];
-    if (q) { where.push(`(p.email LIKE ? ESCAPE '\\' OR p.first_name LIKE ? ESCAPE '\\' OR p.last_name LIKE ? ESCAPE '\\')`); const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`; args.push(like, like, like); }
+    if (q) { where.push(`(p.email LIKE ? ESCAPE '\\' OR p.first_name LIKE ? ESCAPE '\\' OR p.last_name LIKE ? ESCAPE '\\' OR p.phone LIKE ? ESCAPE '\\')`); const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`; args.push(like, like, like, like); }
     if (status) { where.push('p.status = ?'); args.push(status); }
     if (listId) { where.push('p.id IN (SELECT profile_id FROM list_members WHERE list_id = ?)'); args.push(listId); }
     const total = db.get(`SELECT COUNT(*) AS n FROM profiles p WHERE ${where.join(' AND ')}`, ...args).n;
@@ -235,7 +289,8 @@ export function adminRoutes(r, app) {
 
   r.post(`${B}/profiles`, ({ brand, body }) => {
     const { profile, created } = db.tx(() => {
-      const res = upsertProfile(app, brand.id, { email: body.email, first_name: body.first_name, last_name: body.last_name, props: body.props }, { consent: body.consent === true, source: 'added by hand' });
+      const res = upsertProfile(app, brand.id, { email: body.email, first_name: body.first_name, last_name: body.last_name, props: body.props, phone: body.phone },
+        { consent: body.consent === true, source: 'added by hand', sms_consent: body.sms_consent === true, sms_source: 'added by hand', country: smsSettings(brand).country });
       for (const id of Array.isArray(body.lists) ? body.lists : []) addToList(app, brand.id, Number(id), res.profile.id, { source: 'added by hand', trigger: body.trigger_flows !== false });
       return res;
     });
@@ -249,7 +304,7 @@ export function adminRoutes(r, app) {
       suppressed: !!db.get('SELECT 1 AS x FROM suppressions WHERE brand_id = ? AND email = ?', brand.id, p.email),
       lists: db.all('SELECT l.id, l.name, m.added_at, m.source FROM list_members m JOIN lists l ON l.id = m.list_id WHERE m.profile_id = ? ORDER BY l.name', p.id),
       events: db.all('SELECT id, name, props, value, ts FROM events WHERE profile_id = ? ORDER BY ts DESC, id DESC LIMIT 100', p.id).map((e) => ({ ...e, props: parse(e.props, {}) })),
-      messages: db.all('SELECT id, kind, subject, status, reason, created_at, sent_at, opened_at, clicked_at FROM messages WHERE profile_id = ? ORDER BY id DESC LIMIT 50', p.id),
+      messages: db.all('SELECT id, kind, channel, subject, status, reason, created_at, sent_at, opened_at, clicked_at FROM messages WHERE profile_id = ? ORDER BY id DESC LIMIT 50', p.id),
       runs: db.all('SELECT r.id, r.status, r.started_at, r.next_at, r.exit_reason, f.name AS flow_name, f.id AS flow_id FROM flow_runs r JOIN flows f ON f.id = r.flow_id WHERE r.profile_id = ? ORDER BY r.id DESC LIMIT 30', p.id),
     };
   });
@@ -260,6 +315,21 @@ export function adminRoutes(r, app) {
     else if (body.status === 'subscribed') {
       if (['bounced', 'complained'].includes(p.status)) fail(400, 'This address bounced or reported spam, so it stays off the list.');
       db.run(`UPDATE profiles SET status = 'subscribed', consent_source = ?, consent_at = ?, updated_at = ? WHERE id = ?`, 'confirmed by owner', app.now(), app.now(), p.id);
+      audit(brand.id, 'profile.subscribed_by_owner', `#${p.id} was ${p.status}`);
+    }
+    if (body.phone != null) {
+      const phone = String(body.phone).trim() ? normPhone(body.phone, smsSettings(brand).country) : '';
+      if (String(body.phone).trim() && !phone) fail(400, 'That mobile number does not look right. Use the full number with area code.');
+      // A different number has not agreed to anything yet.
+      if (phone !== p.phone) db.run(`UPDATE profiles SET phone = ?, sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ?`, phone, p.id);
+    }
+    const cur = getProfile(app, brand.id, p.id);
+    if (body.sms_status === 'unsubscribed') smsUnsubscribe(app, cur, 'changed by owner');
+    else if (body.sms_status === 'subscribed') {
+      if (!cur.phone) fail(400, 'Add their mobile number first.');
+      if (cur.sms_status === 'unsubscribed') fail(400, 'This person opted out of texts. Only they can opt back in, by texting START to your number.');
+      if (normPhone(body.sms_phone, smsSettings(brand).country) !== cur.phone) fail(409, 'Their mobile number changed while you were looking at it. Reload the page and check the number first.');
+      db.run(`UPDATE profiles SET sms_status = 'subscribed', sms_consent_source = ?, sms_consent_at = ?, updated_at = ? WHERE id = ?`, 'confirmed by owner', app.now(), app.now(), p.id);
     }
     const props = body.props && typeof body.props === 'object' ? JSON.stringify(Object.fromEntries(Object.entries(body.props).slice(0, 100).map(([k, v]) => [str(k, 80), str(v, 2000)]).filter(([k]) => k))) : p.props;
     db.run('UPDATE profiles SET first_name = ?, last_name = ?, props = ?, updated_at = ? WHERE id = ?',
@@ -270,7 +340,11 @@ export function adminRoutes(r, app) {
   // Erasure: removes the person, their history and the copies of emails sent to them.
   r.delete(`${B}/profiles/:id`, ({ brand, params }) => {
     const p = own('profiles', params.id, brand.id);
-    db.tx(() => { db.run('DELETE FROM messages WHERE profile_id = ?', p.id); db.run('DELETE FROM profiles WHERE id = ?', p.id); });
+    db.tx(() => {
+      // Their details go, but a "do not email me" must outlive the deletion, or a later import would sign them up again.
+      if (p.status === 'unsubscribed') db.run('INSERT OR IGNORE INTO suppressions(brand_id, email, reason, ts) VALUES(?,?,?,?)', brand.id, p.email, 'unsubscribed', app.now());
+      db.run('DELETE FROM messages WHERE profile_id = ?', p.id); db.run('DELETE FROM profiles WHERE id = ?', p.id);
+    });
     audit(brand.id, 'profile.delete', `#${p.id}`);
     return { ok: true };
   });
@@ -293,34 +367,35 @@ export function adminRoutes(r, app) {
   r.get(`${B}/profiles.csv`, ({ brand, res }) => {
     const rows = db.all('SELECT * FROM profiles WHERE brand_id = ? ORDER BY id', brand.id);
     const keys = [...new Set(rows.flatMap((p) => Object.keys(parse(p.props, {}))))].slice(0, 200);
-    const out = [['Email', 'First Name', 'Last Name', 'Status', 'Consent Source', 'Created', ...keys]];
+    const out = [['Email', 'First Name', 'Last Name', 'Status', 'Consent Source', 'Created', 'Phone', 'Text Consent', ...keys]];
     // Blocked addresses export as "suppressed", so importing this file somewhere else keeps them blocked.
     const blocked = new Set(db.all('SELECT email FROM suppressions WHERE brand_id = ?', brand.id).map((x) => x.email));
-    for (const p of rows) { const props = parse(p.props, {}); out.push([p.email, p.first_name, p.last_name, blocked.has(p.email) && !['bounced', 'complained'].includes(p.status) ? 'suppressed' : p.status, p.consent_source, new Date(p.created_at).toISOString(), ...keys.map((k) => props[k] ?? '')]); }
+    for (const p of rows) { const props = parse(p.props, {}); out.push([p.email, p.first_name, p.last_name, blocked.has(p.email) && !['bounced', 'complained'].includes(p.status) ? 'suppressed' : p.status, p.consent_source, new Date(p.created_at).toISOString(), p.phone, p.phone ? p.sms_status : '', ...keys.map((k) => props[k] ?? '')]); }
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${brand.slug}-people.csv"`, 'Cache-Control': 'no-store' });
     res.end(toCsv(out));
     audit(brand.id, 'profiles.export', `${rows.length} people`);
     return null;
   });
 
-  r.post(`${B}/import/preview`, ({ body }) => previewImport(str(body.csv, 20e6)));
+  r.post(`${B}/import/preview`, ({ body }) => previewImport(str(body.csv, 20e6)), { big: true });
   r.post(`${B}/import`, ({ brand, body }) => {
     if (body.list_id) own('lists', body.list_id, brand.id);
     const result = importPeople(app, brand.id, str(body.csv, 20e6), {
       list_id: Number(body.list_id) || 0, consent: body.consent === true, consent_source: str(body.consent_source, 200) || 'import',
-      mapping: body.mapping, trigger_flows: body.trigger_flows === true,
+      mapping: body.mapping, trigger_flows: body.trigger_flows === true, sms_consent: body.sms_consent === true, country: smsSettings(brand).country,
     });
     audit(brand.id, 'profiles.import', JSON.stringify({ ...result, invalid_rows: undefined }));
     return result;
-  });
+  }, { big: true });
   r.get(`${B}/suppressions`, ({ brand }) => ({ rows: db.all('SELECT email, reason, ts FROM suppressions WHERE brand_id = ? ORDER BY ts DESC LIMIT 500', brand.id), total: db.get('SELECT COUNT(*) AS n FROM suppressions WHERE brand_id = ?', brand.id).n }));
-  r.post(`${B}/suppressions/import`, ({ brand, body }) => ({ added: importSuppressions(app, brand.id, str(body.text, 5e6)) }));
+  r.post(`${B}/suppressions/import`, ({ brand, body }) => ({ added: importSuppressions(app, brand.id, str(body.text, 5e6)) }), { big: true });
 
   // ---- lists and segments ----
   r.get(`${B}/lists`, ({ brand }) => ({
     lists: db.all(
       `SELECT l.*, (SELECT COUNT(*) FROM list_members m WHERE m.list_id = l.id) AS members,
-              (SELECT COUNT(*) FROM list_members m JOIN profiles p ON p.id = m.profile_id WHERE m.list_id = l.id AND p.status = 'subscribed') AS subscribed
+              (SELECT COUNT(*) FROM list_members m JOIN profiles p ON p.id = m.profile_id WHERE m.list_id = l.id AND p.status = 'subscribed') AS subscribed,
+              (SELECT COUNT(*) FROM list_members m JOIN profiles p ON p.id = m.profile_id WHERE m.list_id = l.id AND p.sms_status = 'subscribed' AND p.phone != '') AS sms_subscribed
          FROM lists l WHERE l.brand_id = ? ORDER BY l.name`, brand.id),
     segments: db.all('SELECT * FROM segments WHERE brand_id = ? ORDER BY name', brand.id).map((s) => ({ ...s, rules: parse(s.rules, {}) })),
   }));
@@ -369,7 +444,37 @@ export function adminRoutes(r, app) {
     if (body.content?.reply_to && !content.reply_to) fail(400, 'The reply-to address does not look right.');
     audit(brand.id, 'test.send', to);
     return sendTest(app, brand, content, to);
+  }, { limit: [30, 3600e3] });
+
+  // ---- images for emails: kept on this server's disk and served from its public address ----
+  r.post(`${B}/uploads`, ({ brand, body }) => {
+    if (!app.cfg.dataDir) fail(400, 'This copy has no folder to keep images in.');
+    let data;
+    try { data = Buffer.from(String(body.data || '').replace(/^data:[^,]*,/, ''), 'base64'); } catch { fail(400, 'That file could not be read.'); }
+    if (!data.length) fail(400, 'Choose an image first.');
+    if (data.length > 1.4 * 1024 * 1024) fail(400, 'That image is over 1.4 MB. Make it smaller first: emails with heavy images load slowly and can be cut off.');
+    // The file's own first bytes decide what it is, never its name.
+    const hex = data.subarray(0, 12).toString('hex');
+    const ext = hex.startsWith('89504e470d0a1a0a') ? 'png' : hex.startsWith('ffd8ff') ? 'jpg' : hex.startsWith('47494638') ? 'gif' : hex.startsWith('52494646') && hex.slice(16, 24) === '57454250' ? 'webp' : '';
+    if (!ext) fail(400, 'Use a PNG, JPG, GIF or WebP image.');
+    const dir = path.join(app.cfg.dataDir, 'uploads');
+    fs.mkdirSync(dir, { recursive: true });
+    const name = `${rand(18)}.${ext}`;
+    fs.writeFileSync(path.join(dir, name), data);
+    audit(brand.id, 'image.upload', `${name} ${data.length} bytes`);
+    return { url: `${app.cfg.publicUrl}/i/${name}`, local: app.cfg.isLocal };
+  }, { limit: [60, 3600e3] });
+
+  // ---- text messages: preview and test ----
+  r.post(`${B}/sms-preview`, ({ brand, body }) => {
+    const ctx = contextFor(brand, { email: 'sam@example.com', first_name: 'Sam', last_name: 'Sample', props: {} }, { event: body.sample_event && typeof body.sample_event === 'object' ? body.sample_event : {}, now: app.now() });
+    const text = renderSms(brand, str(body.body, 2000), ctx, { marketing: body.marketing !== false });
+    return { text, ...smsSegments(text) };
   });
+  r.post(`${B}/test-sms`, async ({ brand, body }) => {
+    audit(brand.id, 'test.sms', '');
+    return sendTestSms(app, brand, str(body.body, 2000), body.to, { marketing: body.marketing !== false });
+  }, { limit: [10, 60e3] });
 
   r.get(`${B}/templates`, ({ brand }) => ({ templates: db.all('SELECT * FROM templates WHERE brand_id = ? ORDER BY updated_at DESC', brand.id).map(templateOut) }));
   const checkReplyTo = (body) => { if (body.reply_to && !cleanReplyTo(body.reply_to)) fail(400, 'The reply-to address does not look right.'); };
@@ -457,32 +562,42 @@ export function adminRoutes(r, app) {
     checkReplyTo(body);
     let c = cleanContent(body);
     if (body.template_id) { const t = own('templates', body.template_id, brand.id); c = cleanContent(templateOut(t)); }
-    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, audience, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-      brand.id, str(body.name, 120).trim() || 'Untitled campaign', c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, c.from_name, c.reply_to, JSON.stringify(cleanAudience(body.audience)), app.now(), app.now()) };
+    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, audience, created_at, updated_at, channel, sms_body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      brand.id, str(body.name, 120).trim() || 'Untitled campaign', c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, c.from_name, c.reply_to, JSON.stringify(cleanAudience(body.audience)), app.now(), app.now(),
+      body.channel === 'sms' ? 'sms' : 'email', cleanSmsBody(body.sms_body)) };
   });
   r.get(`${B}/campaigns/:id`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
-    const aud = audienceProfiles(app, brand.id, c.audience);
-    return { campaign: campaignOut(c), stats: campaignStats(app, c.id), audience: { eligible: aud.eligible.length, total: aud.total, left_out: aud.left_out } };
+    const aud = audienceProfiles(app, brand.id, c.audience, c.channel);
+    const pause = sendingPause(app, brand.id, c.channel === 'sms' ? 'sms' : 'email');
+    return { campaign: campaignOut(c), stats: campaignStats(app, c.id), audience: { eligible: aud.eligible.length, total: aud.total, left_out: aud.left_out },
+      paused: pause ? { until: pause.until, reason: pause.reason } : null };
   });
   r.patch(`${B}/campaigns/:id`, ({ brand, params, body }) => {
     const c = own('campaigns', params.id, brand.id);
     if (c.status !== 'draft') fail(400, 'This campaign is already approved. Cancel it to edit.');
     checkReplyTo(body);
     const n = cleanContent({ ...campaignOut(c), ...body });
-    db.run('UPDATE campaigns SET name = ?, subject = ?, preheader = ?, mode = ?, blocks = ?, html = ?, from_name = ?, reply_to = ?, audience = ?, updated_at = ? WHERE id = ?',
+    db.run('UPDATE campaigns SET name = ?, subject = ?, preheader = ?, mode = ?, blocks = ?, html = ?, from_name = ?, reply_to = ?, audience = ?, updated_at = ?, sms_body = ? WHERE id = ?',
       str(body.name ?? c.name, 120).trim() || c.name, n.subject, n.preheader, n.mode, JSON.stringify(n.blocks), n.html, n.from_name, n.reply_to,
-      JSON.stringify(cleanAudience(body.audience ?? parse(c.audience, {}))), app.now(), c.id);
+      JSON.stringify(cleanAudience(body.audience ?? parse(c.audience, {}))), app.now(), body.sms_body != null ? cleanSmsBody(body.sms_body) : c.sms_body, c.id);
     return { ok: true };
   });
   r.post(`${B}/campaigns/:id/approve`, ({ brand, params, body }) => {
     const c = own('campaigns', params.id, brand.id);
     if (c.status !== 'draft') fail(400, 'This campaign was already approved.');
-    if (!c.subject.trim()) fail(400, 'Add a subject line first.');
-    if (!brand.from_email) fail(400, 'Add a From address in Settings first.');
-    if (!brand.postal_address.trim()) fail(400, 'Add your postal address in Settings first.');
-    const aud = audienceProfiles(app, brand.id, c.audience);
-    if (!aud.eligible.length) fail(400, 'Nobody in this audience can receive marketing email yet.');
+    const sms = c.channel === 'sms';
+    if (sms) {
+      if (!c.sms_body.trim()) fail(400, 'Write the text message first.');
+      if (brand.live && brand.sms_provider === 'none') fail(400, 'Connect a texting service in Settings first. (In test mode you can practise without one.)');
+    } else {
+      if (!c.subject.trim()) fail(400, 'Add a subject line first.');
+      if (hasPlaceholder(c)) fail(400, 'This email still has placeholder text in [brackets]. Replace it with your own words.');
+      if (!brand.from_email) fail(400, 'Add a From address in Settings first.');
+      if (!brand.postal_address.trim()) fail(400, 'Add your postal address in Settings first.');
+    }
+    const aud = audienceProfiles(app, brand.id, c.audience, c.channel);
+    if (!aud.eligible.length) fail(400, sms ? 'Nobody in this audience has agreed to get texts yet.' : 'Nobody in this audience can receive marketing email yet.');
     if (Number(body.expected) !== aud.eligible.length) fail(409, `The audience changed: it is now ${aud.eligible.length} people. Review and approve again.`);
     const when = body.when === 'now' || !body.when ? app.now() : Number(body.when);
     if (!Number.isFinite(when) || when < app.now() - 60e3) fail(400, 'Pick a send time in the future.');
@@ -502,10 +617,22 @@ export function adminRoutes(r, app) {
     audit(brand.id, 'campaign.cancel', c.name);
     return { ok: true };
   });
+  // People whose message failed (a wrong key, a full quota) get another try. Nobody who already got it is sent it again.
+  r.post(`${B}/campaigns/:id/retry-failed`, ({ brand, params }) => {
+    const c = own('campaigns', params.id, brand.id);
+    if (!['sent', 'sending'].includes(c.status)) fail(400, 'Only a campaign that has started can be retried.');
+    const n = db.tx(() => {
+      const r = db.run(`UPDATE messages SET status = 'queued', attempts = 0, reason = 'retried by owner', send_after = ? WHERE campaign_id = ? AND status = 'failed' AND reason NOT LIKE '%may or may not have arrived%' AND reason NOT LIKE 'interrupted%'`, app.now(), c.id);
+      if (Number(r.changes)) db.run(`UPDATE campaigns SET status = 'sending', finished_at = NULL WHERE id = ?`, c.id);
+      return Number(r.changes);
+    });
+    audit(brand.id, 'campaign.retry_failed', `${c.name}: ${n}`);
+    return { retried: n };
+  });
   r.post(`${B}/campaigns/:id/duplicate`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
-    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, audience, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-      brand.id, str(c.name + ' (copy)', 120), c.subject, c.preheader, c.mode, c.blocks, c.html, c.from_name, c.reply_to, c.audience, app.now(), app.now()) };
+    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, audience, created_at, updated_at, channel, sms_body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      brand.id, str(c.name + ' (copy)', 120), c.subject, c.preheader, c.mode, c.blocks, c.html, c.from_name, c.reply_to, c.audience, app.now(), app.now(), c.channel, c.sms_body) };
   });
   r.delete(`${B}/campaigns/:id`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
@@ -515,6 +642,10 @@ export function adminRoutes(r, app) {
   });
 
   // ---- flows ----
+  // Starter automations ship with [bracketed] prompts. They must never reach a real inbox.
+  const PLACEHOLDER = /\[(Write|Subject|Tell|Answer|Say|Your|Add|Describe|Share|Remind|Offer|Explain|Ask|Thank)\b[^\]\n]{2,}\]/;
+  const hasPlaceholder = (c) => PLACEHOLDER.test(c.subject || '') || (c.mode === 'html' ? PLACEHOLDER.test(c.html || '')
+    : (Array.isArray(c.blocks) ? c.blocks : parse(c.blocks, [])).some((b) => PLACEHOLDER.test(`${b.text || ''} ${String(b.rich || '').replace(/<[^>]+>/g, ' ')} ${b.label || ''}`)));
   const flowProblems = (brand, f) => {
     const t = parse(f.trigger_def, {});
     const steps = parse(f.steps, []);
@@ -522,25 +653,34 @@ export function adminRoutes(r, app) {
     if (t.type === 'list_join') { if (!db.get('SELECT 1 AS x FROM lists WHERE id = ? AND brand_id = ?', t.list_id, brand.id)) out.push('Choose the list that starts this automation.'); }
     else if (t.type === 'event') { if (!t.event) out.push('Choose the event that starts this automation.'); }
     else out.push('Choose what starts this automation.');
-    let emails = 0;
-    walkSteps(steps, (s) => { if (s.type === 'email') { emails++; if (!s.subject.trim()) out.push(`The email "${s.name || 'untitled'}" has no subject line.`); } });
-    if (!emails) out.push('Add at least one email.');
-    if (!brand.from_email) out.push('Add a From address in Settings.');
-    if (f.kind === 'marketing' && !brand.postal_address.trim()) out.push('Add your postal address in Settings.');
+    let emails = 0; let texts = 0;
+    walkSteps(steps, (s) => {
+      if (s.type === 'email') {
+        emails++;
+        if (!s.subject.trim()) out.push(`The email "${s.name || 'untitled'}" has no subject line.`);
+        else if (hasPlaceholder(s)) out.push(`The email "${s.name || s.subject}" still has placeholder text in [brackets]. Replace it with your own words.`);
+      }
+      if (s.type === 'sms') { texts++; if (!String(s.body || '').trim()) out.push(`The text "${s.name || 'untitled'}" is empty.`); else if (PLACEHOLDER.test(s.body)) out.push(`The text "${s.name || 'untitled'}" still has placeholder text in [brackets].`); }
+    });
+    if (!emails && !texts) out.push('Add at least one email or text.');
+    if (emails && !brand.from_email) out.push('Add a From address in Settings.');
+    if (emails && f.kind === 'marketing' && !brand.postal_address.trim()) out.push('Add your postal address in Settings.');
     return out;
   };
   r.get(`${B}/flows`, ({ brand }) => ({
     flows: db.all('SELECT * FROM flows WHERE brand_id = ? ORDER BY id DESC', brand.id).map((f) => {
       const o = flowOut(f);
       let emails = 0;
-      walkSteps(o.steps, (s) => { if (s.type === 'email') emails++; });
+      walkSteps(o.steps, (s) => { if (s.type === 'email' || s.type === 'sms') emails++; });
       return { ...o, steps: undefined, emails, stats: flowStats(app, f).runs };
     }),
-    recipes: RECIPES.map((x) => ({ key: x.key, name: x.name, about: x.about })),
+    recipes: RECIPES.map((x) => ({ key: x.key, name: x.name, about: x.about, needs_site: x.build().trigger?.type === 'event' })),
   }));
   r.post(`${B}/flows`, ({ brand, body }) => {
     const recipe = RECIPES.find((x) => x.key === body.recipe);
     const src = recipe ? recipe.build() : body;
+    // A starter that begins with "joins a list" starts from the brand's first list, so it works straight away.
+    if (recipe && src.trigger?.type === 'list_join' && !src.trigger.list_id) src.trigger.list_id = db.get('SELECT id FROM lists WHERE brand_id = ? ORDER BY id LIMIT 1', brand.id)?.id || 0;
     return { id: db.insert('INSERT INTO flows(brand_id, name, kind, trigger_def, reentry, exit_event, steps, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
       brand.id, str(body.name || src.name, 120).trim() || 'Untitled automation', src.kind === 'transactional' ? 'transactional' : 'marketing',
       JSON.stringify(cleanTrigger(src.trigger)), REENTRY.includes(src.reentry) ? src.reentry : 'once', str(src.exit_event, 120), JSON.stringify(cleanSteps(src.steps)), app.now(), app.now()) };
@@ -561,6 +701,16 @@ export function adminRoutes(r, app) {
       }
     };
     checkSteps(body.steps);
+    if (body.steps) {
+      const oldSteps = parse(f.steps, []);
+      const kept = new Set(); walkSteps(cleanSteps(body.steps), (x) => kept.add(x.id));
+      // cleanSteps keeps existing ids, so "kept" is exactly the steps that survive this save.
+      for (const run of db.all(`SELECT id, step_id FROM flow_runs WHERE flow_id = ? AND status = 'active' AND step_id IS NOT NULL`, f.id)) {
+        let id = run.step_id;
+        for (let guard = 0; id && !kept.has(id) && guard < 100; guard++) id = findStep(oldSteps, id)?.next || null;
+        if (id !== run.step_id) db.run('UPDATE flow_runs SET step_id = ? WHERE id = ?', id, run.id); // null means "finished" on the next tick
+      }
+    }
     db.run('UPDATE flows SET name = ?, kind = ?, trigger_def = ?, reentry = ?, exit_event = ?, steps = ?, updated_at = ? WHERE id = ?',
       str(body.name ?? f.name, 120).trim() || f.name, body.kind ? (body.kind === 'transactional' ? 'transactional' : 'marketing') : f.kind,
       body.trigger ? JSON.stringify(cleanTrigger(body.trigger)) : f.trigger_def, REENTRY.includes(body.reentry) ? body.reentry : f.reentry,
@@ -604,11 +754,12 @@ export function adminRoutes(r, app) {
     const kind = str(query.get('kind'), 20);
     if (status) { where.push('m.status = ?'); args.push(status); }
     if (kind) { where.push('m.kind = ?'); args.push(kind); }
+    if (['email', 'sms'].includes(query.get('channel'))) { where.push('m.channel = ?'); args.push(query.get('channel')); }
     if (Number(query.get('campaign'))) { where.push('m.campaign_id = ?'); args.push(Number(query.get('campaign'))); }
     if (Number(query.get('flow'))) { where.push('m.flow_id = ?'); args.push(Number(query.get('flow'))); }
     const total = db.get(`SELECT COUNT(*) AS n FROM messages m WHERE ${where.join(' AND ')}`, ...args).n;
     const rows = db.all(
-      `SELECT m.id, m.kind, m.to_email, m.subject, m.status, m.reason, m.created_at, m.send_after, m.sent_at, m.opened_at, m.clicked_at, m.profile_id, m.campaign_id, m.flow_id,
+      `SELECT m.id, m.kind, m.channel, m.to_phone, m.to_email, m.subject, m.status, m.reason, m.created_at, m.send_after, m.sent_at, m.opened_at, m.clicked_at, m.profile_id, m.campaign_id, m.flow_id,
               c.name AS campaign_name, f.name AS flow_name
          FROM messages m LEFT JOIN campaigns c ON c.id = m.campaign_id AND c.brand_id = m.brand_id LEFT JOIN flows f ON f.id = m.flow_id AND f.brand_id = m.brand_id
         WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ? OFFSET ?`, ...args, size, (page - 1) * size);
@@ -629,7 +780,7 @@ export function adminRoutes(r, app) {
   const formOut = (f) => ({ ...f, config: parse(f.config, {}), url: `${app.cfg.publicUrl}/f/${f.token}` });
   const cleanForm = (c = {}) => ({
     headline: str(c.headline, 120), text: str(c.text, 400), button: str(c.button, 40) || 'Sign up', success: str(c.success, 300) || 'You are on the list.',
-    ask_name: !!c.ask_name, consent_text: str(c.consent_text, 300),
+    double_optin: !!c.double_optin, ask_name: !!c.ask_name, consent_text: str(c.consent_text, 300), ask_phone: !!c.ask_phone, sms_consent_text: str(c.sms_consent_text, 400),
   });
   r.get(`${B}/forms`, ({ brand }) => ({ forms: db.all('SELECT f.*, l.name AS list_name FROM forms f JOIN lists l ON l.id = f.list_id WHERE f.brand_id = ? ORDER BY f.id DESC', brand.id).map(formOut) }));
   r.post(`${B}/forms`, ({ brand, body }) => {

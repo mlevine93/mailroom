@@ -10,7 +10,7 @@ Include what you found, how to reproduce it, and what someone could do with it. 
 
 ## Supported versions
 
-Only the latest release gets security fixes. Update by syncing your fork (see [docs/INSTALL.md](docs/INSTALL.md#updating)).
+Only the latest version on `main` gets security fixes. Update steps: [docs/INSTALL.md](docs/INSTALL.md#updating).
 
 ## What Own Your Email does to protect you
 

@@ -1,7 +1,7 @@
 import { h, fill, api, state, toast, act, modal, confirmBox, field, input, pill, pagehead, empty, day, ago, copy, icon } from '../ui.js';
 import { rerender } from '../app.js';
 
-// Pick "every business" or a list of them. Returns the element and a getter.
+// Pick "every brand" or a list of them. Returns the element and a getter.
 function accessPicker(start) {
   const v = { all_brands: !!start.all_brands, brands: [...(start.brands || [])] };
   const boxes = h('div', { class: 'stack', style: { gap: '6px', paddingLeft: '26px' } }, state.brands.map((b) =>
@@ -9,7 +9,7 @@ function accessPicker(start) {
   const setAll = (all) => { v.all_brands = all; boxes.querySelectorAll('input').forEach((i) => { i.disabled = all; }); };
   const name = 'acc-' + Math.random().toString(36).slice(2);
   const el = h('div', { class: 'stack', style: { gap: '8px' } },
-    h('label', { class: 'check' }, h('input', { type: 'radio', name, checked: v.all_brands, onchange: () => setAll(true) }), h('span', {}, 'Every business, including ones added later')),
+    h('label', { class: 'check' }, h('input', { type: 'radio', name, checked: v.all_brands, onchange: () => setAll(true) }), h('span', {}, 'Every brand, including ones added later')),
     h('label', { class: 'check' }, h('input', { type: 'radio', name, checked: !v.all_brands, onchange: () => setAll(false) }), h('span', {}, 'Only these:')),
     boxes);
   return { el, get: () => ({ all_brands: v.all_brands, brands: v.all_brands ? [] : v.brands }) };
@@ -24,11 +24,11 @@ function showLink(title, text, url) {
   });
 }
 
-const accessText = (u) => (u.role === 'owner' || u.all_brands ? 'Every business'
-  : u.brands.length ? u.brands.map((id) => state.brands.find((b) => b.id === id)?.name).filter(Boolean).join(', ') : 'No businesses yet');
+const accessText = (u) => (u.role === 'owner' || u.all_brands ? 'Every brand'
+  : u.brands.length ? u.brands.map((id) => state.brands.find((b) => b.id === id)?.name).filter(Boolean).join(', ') : 'No brands yet');
 
 export async function loginsPage() {
-  if (state.role !== 'owner') return h('div', { class: 'card' }, empty('Only the owner manages logins', 'Ask the owner if you need access to another business.'));
+  if (state.role !== 'owner') return h('div', { class: 'card' }, empty('Only the owner manages logins', 'Ask the owner if you need access to another brand.'));
   const d = await api('GET', '/api/admin/users');
 
   const invite = () => {
@@ -39,11 +39,11 @@ export async function loginsPage() {
       body: h('div', { class: 'stack' },
         field('Their name', input('', (x) => { name = x; }, { placeholder: 'e.g. Sam' })),
         h('div', {}, h('h3', { style: { marginBottom: '8px' } }, 'What they can see'), picker.el),
-        h('div', { class: 'note' }, 'They can do everything inside the businesses they see. Only you can delete a business or manage logins.')),
+        h('div', { class: 'note' }, 'They can do everything inside the brands they see. Only you can delete a brand or manage logins.')),
       actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
         h('button', { class: 'btn primary', onclick: act(async () => {
           const access = picker.get();
-          if (!access.all_brands && !access.brands.length) throw new Error('Pick at least one business, or choose every business.');
+          if (!access.all_brands && !access.brands.length) throw new Error('Pick at least one brand, or choose every brand.');
           const r = await api('POST', '/api/admin/invites', { name, ...access });
           m.close();
           showLink('Invite link ready', 'Send this link to them yourself, by text or email. It works once and runs out in 7 days. They pick their own email and password.', r.link);
@@ -79,7 +79,7 @@ export async function loginsPage() {
       }) }, 'Remove')])));
 
   return h('div', { class: 'stack' },
-    pagehead('Logins', 'Who can sign in, and which businesses each person sees.', h('button', { class: 'btn primary', onclick: invite }, icon('plus'), 'Invite someone')),
+    pagehead('Logins', 'Who can sign in, and which brands each person sees.', h('button', { class: 'btn primary', onclick: invite }, icon('plus'), 'Invite someone')),
     h('div', { class: 'card flush' }, h('table', {}, h('thead', {}, h('tr', {}, ['Person', 'Role', 'Sees', 'Since', ''].map((x) => h('th', {}, x)))), h('tbody', {}, rows))),
     d.invites.length ? h('div', { class: 'card stack' }, h('h2', {}, 'Links not used yet'),
       h('ul', { class: 'plain' }, d.invites.map((i) => h('li', { class: 'row', style: { padding: '6px 0' } },

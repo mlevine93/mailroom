@@ -4,7 +4,8 @@ import { rand } from './crypto.js';
 import { parse } from './db.js';
 import { buildEmail, applyTracking, contextFor } from './render.js';
 import { findStep } from './flows.js';
-import { isSuppressed, trackEvent } from './audience.js';
+import { isSuppressed, trackEvent, smsUnsubscribe, smsOptedOut } from './audience.js';
+import { SMS_PROVIDERS, renderSms, quietUntil, smsSettings, normPhone, DEAD_NUMBER_CODES } from './sms.js';
 import { sendResend } from './providers/resend.js';
 import { sendSmtp } from './providers/smtp.js';
 
@@ -16,10 +17,11 @@ export const PROVIDERS = {
 export function enqueue(app, m) {
   const now = app.now();
   const r = app.db.run(
-    `INSERT OR IGNORE INTO messages(brand_id, profile_id, kind, campaign_id, flow_id, step_id, run_id, to_email, subject, html, text, from_name, reply_to, status, token, created_at, send_after)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
+    `INSERT OR IGNORE INTO messages(brand_id, profile_id, kind, campaign_id, flow_id, step_id, run_id, to_email, subject, html, text, from_name, reply_to, status, token, created_at, send_after, channel, to_phone)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`,
     m.brand_id, m.profile_id ?? null, m.kind, m.campaign_id ?? null, m.flow_id ?? null, m.step_id ?? null, m.run_id ?? null,
-    m.to_email, m.subject || '', m.html || '', m.text || '', m.from_name || '', m.reply_to || '', rand(18), now, m.send_after || now);
+    m.to_email || '', m.subject || '', m.html || '', m.text || '', m.from_name || '', m.reply_to || '', rand(18), now, m.send_after || now,
+    m.channel === 'sms' ? 'sms' : 'email', m.to_phone || '');
   return Number(r.changes) ? Number(r.lastInsertRowid) : null;
 }
 
@@ -50,9 +52,15 @@ export function prepare(app, msg) {
   if (!brand) return { action: 'fail', reason: 'brand no longer exists' };
   const base = app.cfg.publicUrl;
 
-  if (msg.kind === 'test') {
+  if (msg.channel === 'sms') return prepareSms(app, msg, brand);
+  if (msg.kind === 'test' || msg.kind === 'confirm') {
     if (isSuppressed(app, brand.id, msg.to_email)) return { action: 'skip', reason: 'address is on the never-email list' };
-    return { action: brand.provider !== 'none' && brand.from_email ? 'send' : 'dry', brand, subject: msg.subject, html: msg.html, text: msg.text, headers: {}, fromName: msg.from_name || '', replyTo: msg.reply_to || '' };
+    if (msg.kind === 'confirm') {
+      const who = msg.profile_id ? db.get('SELECT status FROM profiles WHERE id = ?', msg.profile_id) : null;
+      if (!who || ['unsubscribed', 'bounced', 'complained'].includes(who.status)) return { action: 'skip', reason: 'they unsubscribed before the confirmation went out' };
+    }
+    // A test goes to the address the owner typed, even in test mode. A "please confirm" email to a visitor only goes out once the brand is live.
+    return { action: brand.provider !== 'none' && brand.from_email && (msg.kind === 'test' || brand.live) ? 'send' : 'dry', brand, subject: msg.subject, html: msg.html, text: msg.text, headers: {}, fromName: msg.from_name || '', replyTo: msg.reply_to || '' };
   }
   const profile = msg.profile_id ? db.get('SELECT * FROM profiles WHERE id = ?', msg.profile_id) : null;
   if (!profile) return { action: 'skip', reason: 'person was deleted' };
@@ -80,17 +88,65 @@ export function prepare(app, msg) {
     ? { 'List-Unsubscribe': `<${unsubscribe_url}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
     : {};
   // A campaign approved as a test run stays a test run, even if the brand goes live while it is still working through its queue.
+  if (!String(built.subject || '').trim()) return { action: 'fail', reason: 'the subject line came out empty for this person' };
   const live = !!brand.live && brand.provider !== 'none' && (!src.campaign || !!src.campaign.approved_live);
+  // A campaign approved for real waits if the brand is switched to test mode part-way; it is not used up as a practice run.
+  if (src.campaign?.approved_live && !live) return { action: 'hold' };
   return { action: live ? 'send' : 'dry', brand, profile, subject: built.subject, html, text: built.text, headers, fromName: src.content.from_name || '', replyTo: src.content.reply_to || '' };
 }
 
-const windows = new Map(); // brand id -> { start, count } : simple per-minute send budget
+// The same decisions for a text message. Texts have their own consent, their own sending service and quiet hours.
+function prepareSms(app, msg, brand) {
+  const { db } = app;
+  const ready = brand.sms_provider !== 'none';
+  const preview = (t) => t.replace(/\s+/g, ' ').slice(0, 90);
+  if (msg.kind === 'test') {
+    if (smsOptedOut(app, brand.id, msg.to_phone)) return { action: 'skip', reason: 'this number texted STOP, so nothing is sent to it' };
+    return { action: ready ? 'send' : 'dry', sms: true, brand, to: msg.to_phone, text: msg.text, subject: preview(msg.text) };
+  }
+  const profile = msg.profile_id ? db.get('SELECT * FROM profiles WHERE id = ?', msg.profile_id) : null;
+  if (!profile) return { action: 'skip', reason: 'person was deleted' };
+  const src = contentFor(app, msg);
+  if (!src) return { action: 'skip', reason: 'the text was removed before it could send' };
+  if (src.campaign && src.campaign.status !== 'sending') return { action: 'skip', reason: 'campaign was cancelled' };
+  if (src.flow) {
+    if (src.flow.status !== 'live') return { action: 'hold' };
+    if (!src.run || src.run.status === 'exited') return { action: 'skip', reason: src.run?.exit_reason || 'left the automation' };
+    if (src.flow.exit_event && hasExited(app, src.flow, src.run)) return { action: 'skip', reason: `did "${src.flow.exit_event}"` };
+  }
+  if (!profile.phone) return { action: 'skip', reason: 'no mobile number on file' };
+  if (profile.sms_status === 'unsubscribed' || smsOptedOut(app, brand.id, profile.phone)) return { action: 'skip', reason: 'opted out of texts' };
+  if (src.marketing && profile.sms_status !== 'subscribed') return { action: 'skip', reason: 'no consent for marketing texts on record' };
+  // Checked again here, because two people on file can come to share a number after the campaign was queued.
+  if (src.campaign && db.get(`SELECT 1 AS x FROM messages WHERE campaign_id = ? AND channel = 'sms' AND to_phone = ? AND id != ? AND status IN ('sent','sending','dry')`, src.campaign.id, profile.phone, msg.id)) return { action: 'skip', reason: 'this number already got this text' };
+  const body = src.campaign ? src.campaign.sms_body : src.content.body;
+  const ctx = contextFor(brand, profile, { event: parse(src.run?.context, {}).event, unsubscribe_url: '', now: app.now() });
+  const text = renderSms(brand, body, ctx, { marketing: src.marketing });
+  if (!text) return { action: 'fail', reason: 'the text message is empty' };
+  const live = !!brand.live && ready && (!src.campaign || !!src.campaign.approved_live);
+  if (src.campaign?.approved_live && !live) return { action: 'hold' };
+  // Marketing texts only go out during the brand's daytime window. One that comes due at night waits for morning.
+  if (live && src.marketing) { const until = quietUntil(brand, app.now()); if (until) return { action: 'hold', until }; }
+  return { action: live ? 'send' : 'dry', sms: true, brand, profile, to: profile.phone, text, subject: preview(text) };
+}
 
-function budget(app, brand) {
+// One slow mail server must not hold up every brand: give up on a send after 90 seconds. It may still have gone out, so it is not retried.
+const deadline = (promise, ms = 90e3) => { let t; return Promise.race([promise, new Promise((_, no) => { t = setTimeout(() => no(Object.assign(new Error('the sending service took longer than 90 seconds'), { ambiguous: true })), ms); })]).finally(() => clearTimeout(t)); };
+
+// Per running app: "brand id:channel" -> { until, reason }, set when the sending service refuses the whole account.
+const pausesOf = (app) => (app._pauses ||= new Map());
+export const sendingPause = (app, brandId, channel = 'email') => { const p = pausesOf(app).get(brandId + ':' + channel); return p && p.until > app.now() ? p : null; };
+
+const windowsOf = (app) => (app._windows ||= new Map()); // "brand id:channel" -> { start, count } : simple per-minute send budget
+
+function budget(app, brand, channel = 'email') {
   const now = app.now();
-  let w = windows.get(brand.id);
-  if (!w || now - w.start >= 60e3) { w = { start: now, count: 0 }; windows.set(brand.id, w); }
-  return Math.max(0, Math.max(1, Number(brand.rate_per_min) || 30) - w.count);
+  const key = brand.id + ':' + channel;
+  const windows = windowsOf(app);
+  let w = windows.get(key);
+  if (!w || now - w.start >= 60e3) { w = { start: now, count: 0 }; windows.set(key, w); }
+  const pace = channel === 'sms' ? smsSettings(brand).rate_per_min : Math.max(1, Number(brand.rate_per_min) || 30);
+  return Math.max(0, pace - w.count);
 }
 
 async function deliver(app, msg) {
@@ -99,7 +155,7 @@ async function deliver(app, msg) {
   try { plan = prepare(app, msg); } catch (e) { plan = { action: 'fail', reason: 'could not build the email: ' + e.message }; }
   const now = app.now();
   if (plan.action === 'hold') {
-    db.run(`UPDATE messages SET send_after = ? WHERE id = ? AND status = 'queued'`, now + 5 * 60e3, msg.id);
+    db.run(`UPDATE messages SET send_after = ? WHERE id = ? AND status = 'queued'`, plan.until || now + 5 * 60e3, msg.id);
     return 'hold';
   }
   if (plan.action === 'skip' || plan.action === 'fail') {
@@ -107,10 +163,12 @@ async function deliver(app, msg) {
     return plan.action;
   }
   if (plan.action === 'dry') {
+    if (plan.sms && plan.to) db.run(`UPDATE messages SET to_phone = ? WHERE id = ? AND status = 'queued'`, plan.to, msg.id);
     db.run(`UPDATE messages SET status = 'dry', subject = ?, html = ?, text = ?, sent_at = ?, reason = ? WHERE id = ? AND status = 'queued'`,
-      plan.subject, plan.html, plan.text, now, 'brand is in test mode, nothing was emailed', msg.id);
+      plan.subject, plan.html || '', plan.text, now, plan.sms ? (plan.brand.sms_provider === 'none' ? 'no texting service connected, nothing was sent' : 'brand is in test mode, nothing was sent') : 'brand is in test mode, nothing was emailed', msg.id);
     return 'dry';
   }
+  if (plan.sms) return deliverSms(app, msg, plan);
   const provider = (app.providers || PROVIDERS)[plan.brand.provider];
   if (!provider) {
     db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, `unknown sending service "${plan.brand.provider}"`, msg.id);
@@ -120,20 +178,29 @@ async function deliver(app, msg) {
   const claimed = db.run(`UPDATE messages SET status = 'sending', subject = ?, html = ?, text = ?, attempts = attempts + 1 WHERE id = ? AND status = 'queued'`,
     plan.subject, plan.html, plan.text, msg.id);
   if (!Number(claimed.changes)) return 'skip';
-  const w = windows.get(plan.brand.id);
+  const w = windowsOf(app).get(plan.brand.id + ':email');
   if (w) w.count++;
   let res;
   try {
-    res = await provider.send(app.secrets.decrypt(plan.brand.provider_config), {
+    res = await deadline(provider.send(app.secrets.decrypt(plan.brand.provider_config), {
       from: fromHeader(plan.brand, plan.fromName), to: msg.to_email, replyTo: plan.replyTo || plan.brand.reply_to || '',
       subject: plan.subject, html: plan.html, text: plan.text, headers: plan.headers, idempotencyKey: msg.token,
-    });
+    }));
   } catch (e) {
     const attempts = msg.attempts + 1;
     const reason = String(e.message || e).slice(0, 500);
     if (e.ambiguous) {
       db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, 'The connection dropped after the email was handed over, so it may or may not have arrived. Not retried, to avoid a duplicate. ' + reason, msg.id);
       return 'fail';
+    }
+    if (e.account && app.now() - msg.created_at < 3 * 86400e3) {
+      // The sending service refused the whole account (wrong key, unverified domain, quota). Nothing was sent, so this
+      // message and everyone behind it wait; the brand's queue pauses and tries again later. It gives up after three days.
+      const wait = e.retryAfter || (/429/.test(reason) ? 60e3 : 15 * 60e3);
+      pausesOf(app).set(plan.brand.id + ':email', { until: app.now() + wait, reason });
+      db.run(`UPDATE messages SET status = 'queued', attempts = ?, reason = ?, send_after = ? WHERE id = ?`, msg.attempts, 'waiting: ' + reason, app.now() + wait, msg.id);
+      app.log('sending paused for brand', plan.brand.id, reason);
+      return 'retry';
     }
     if (e.permanent || attempts >= 4) {
       db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, reason, msg.id);
@@ -155,6 +222,45 @@ async function deliver(app, msg) {
   return 'sent';
 }
 
+async function deliverSms(app, msg, plan) {
+  const { db } = app;
+  const provider = (app.smsProviders || SMS_PROVIDERS)[plan.brand.sms_provider];
+  if (!provider) {
+    db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, `unknown texting service "${plan.brand.sms_provider}"`, msg.id);
+    return 'fail';
+  }
+  const claimed = db.run(`UPDATE messages SET status = 'sending', subject = ?, text = ?, to_phone = ?, attempts = attempts + 1 WHERE id = ? AND status = 'queued'`, plan.subject, plan.text, plan.to, msg.id);
+  if (!Number(claimed.changes)) return 'skip';
+  const w = windowsOf(app).get(plan.brand.id + ':sms');
+  if (w) w.count++;
+  let res;
+  try {
+    res = await provider.send(app.secrets.decrypt(plan.brand.sms_config), { to: plan.to, body: plan.text, statusCallback: app.cfg.isLocal ? '' : `${app.cfg.publicUrl}/hooks/twilio/${plan.brand.public_key}` });
+  } catch (e) {
+    const attempts = msg.attempts + 1;
+    const reason = String(e.message || e).slice(0, 500);
+    // The carrier says this number opted out or cannot get texts: remember that, so it is never tried again.
+    if (plan.profile && DEAD_NUMBER_CODES.includes(e.code)) smsUnsubscribe(app, plan.profile, 'the carrier refused this number');
+    if (e.ambiguous) {
+      db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, 'The connection dropped after the text was handed over, so it may or may not have arrived. Not retried, to avoid a duplicate. ' + reason, msg.id);
+      return 'fail';
+    }
+    if (e.permanent || attempts >= 4) {
+      db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, reason, msg.id);
+      return 'fail';
+    }
+    db.run(`UPDATE messages SET status = 'queued', reason = ?, send_after = ? WHERE id = ?`, 'will retry: ' + reason, app.now() + 2 ** attempts * 60e3, msg.id);
+    return 'retry';
+  }
+  try {
+    db.run(`UPDATE messages SET status = 'sent', sent_at = ?, provider = ?, provider_id = ?, reason = '' WHERE id = ?`, app.now(), plan.brand.sms_provider, String(res?.id || ''), msg.id);
+    if (plan.profile) trackEvent(app, plan.brand.id, plan.profile.id, { name: 'Received Text', props: { text: plan.subject, message_id: msg.id } }, { trigger: false });
+  } catch (e) {
+    app.log('text sent but could not record it; message stays marked "sending" and will not be retried', msg.id, e.message);
+  }
+  return 'sent';
+}
+
 function hasExited(app, flow, run) {
   const after = parse(run.context, {})._eid;
   return after != null
@@ -171,16 +277,40 @@ export async function tickSender(app) {
   try {
     const now = app.now();
     for (const brand of app.db.all(`SELECT * FROM brands WHERE id IN (SELECT DISTINCT brand_id FROM messages WHERE status = 'queued' AND send_after <= ?)`, now)) {
-      const live = !!brand.live && brand.provider !== 'none';
-      const room = live ? budget(app, brand) : 200; // dry runs are free, live sends respect the per-minute pace
-      if (!room) continue;
-      const batch = app.db.all(`SELECT * FROM messages WHERE brand_id = ? AND status = 'queued' AND send_after <= ? ORDER BY send_after, id LIMIT ?`, brand.id, now, Math.min(room, 200));
-      for (const msg of batch) { await deliver(app, msg); handled++; }
+      for (const channel of ['email', 'sms']) {
+        const live = !!brand.live && (channel === 'sms' ? brand.sms_provider : brand.provider) !== 'none';
+        if (live && sendingPause(app, brand.id, channel)) continue;
+        const pace = channel === 'sms' ? smsSettings(brand).rate_per_min : Math.max(1, Number(brand.rate_per_min) || 30);
+        // Spread the minute's allowance over the worker's ticks, so the sending service never sees one big burst.
+        const perTick = Math.max(1, Math.ceil(pace * Math.min(app.cfg.tickMs || 5000, 60e3) / 60e3));
+        const room = live ? Math.min(budget(app, brand, channel), perTick) : 200; // practice runs are free
+        if (!room) continue;
+        // Mail held by a paused automation is left out, so it cannot crowd the queue.
+        const batch = app.db.all(`SELECT * FROM messages WHERE brand_id = ? AND channel = ? AND status = 'queued' AND send_after <= ?
+            AND (flow_id IS NULL OR flow_id IN (SELECT id FROM flows WHERE status = 'live')) ORDER BY send_after, id LIMIT ?`, brand.id, channel, now, Math.min(room, 200));
+        for (const msg of batch) {
+          if (app.stopping) return handled;
+          await deliver(app, msg); handled++;
+          // Give the web pages a turn, so the app stays responsive while a big campaign goes out.
+          if (handled % 10 === 0) await new Promise((r) => setImmediate(r));
+        }
+      }
     }
   } finally {
     busy = false;
   }
   return handled;
+}
+
+// Once a day: drop the stored copy of old emails (the body is by far the biggest thing in the database). The subject, who it
+// went to and what happened to it are kept. MESSAGE_KEEP_DAYS sets the age (default 365; 0 keeps everything).
+let lastPrune = 0;
+export function pruneBodies(app, days = Number(process.env.MESSAGE_KEEP_DAYS ?? 365)) {
+  if (!(days > 0) || app.now() - lastPrune < 3600e3) return 0;
+  lastPrune = app.now();
+  const cutoff = app.now() - days * 86400e3;
+  return Number(app.db.run(`UPDATE messages SET html = '', text = CASE WHEN channel = 'sms' THEN text ELSE '' END
+     WHERE id IN (SELECT id FROM messages WHERE created_at < ? AND html != '' ORDER BY created_at LIMIT 2000)`, cutoff).changes);
 }
 
 // On startup: anything left "sending" was interrupted mid-call. We do not know if it went out, so we do not resend it.
@@ -192,6 +322,18 @@ export function recoverInterrupted(app) {
 // The brand row plus its saved signatures, which signature blocks and {% signature %} tags read.
 export function withSignatures(app, brand) {
   return { ...brand, signatures: app.db.all('SELECT id, name, html, is_default FROM signatures WHERE brand_id = ?', brand.id).map((s) => ({ ...s, is_default: !!s.is_default })) };
+}
+
+// One text to a number the owner types in, with sample details filled in. It really sends when a texting service is connected.
+export async function sendTestSms(app, brand, body, to, { marketing = true } = {}) {
+  const phone = normPhone(to, smsSettings(brand).country);
+  if (!phone) throw Object.assign(new Error('Enter the mobile number to text, with area code.'), { status: 400 });
+  const ctx = contextFor(brand, { email: 'sam@example.com', first_name: 'Sam', last_name: 'Sample', props: {} }, { now: app.now() });
+  const text = renderSms(brand, body, ctx, { marketing });
+  if (!text) throw Object.assign(new Error('Write the text message first.'), { status: 400 });
+  const id = enqueue(app, { brand_id: brand.id, kind: 'test', channel: 'sms', to_phone: phone, text });
+  const result = await deliver(app, app.db.get('SELECT * FROM messages WHERE id = ?', id));
+  return { result, message: app.db.get('SELECT id, status, reason FROM messages WHERE id = ?', id) };
 }
 
 export async function sendTest(app, brand, content, to, sampleProfile) {

@@ -1,5 +1,5 @@
-import { h, fill, api, B, state, toast, act, modal, menu, confirmBox, field, input, select, check, pill, empty, pagehead, num, pct, when, ago, link, go, icon, setDirty } from '../ui.js';
-import { emailEditor, rulesBuilder } from '../components.js';
+import { h, fill, api, B, state, toast, act, modal, menu, confirmBox, field, input, select, check, pill, empty, pagehead, num, pct, when, ago, link, go, icon, setDirty, count, people } from '../ui.js';
+import { emailEditor, smsEditor, rulesBuilder } from '../components.js';
 import { rerender } from '../app.js';
 
 const uid = () => 's_' + Math.random().toString(36).slice(2, 10);
@@ -42,16 +42,18 @@ const pickContent = (c) => ({ subject: c.subject || '', preheader: c.preheader |
 export async function campaignsPage() {
   const [{ campaigns }, { templates }] = await Promise.all([api('GET', B('/campaigns')), api('GET', B('/templates'))]);
   const create = (templateId) => act(async () => { const r = await api('POST', B('/campaigns'), templateId ? { name: 'New campaign', template_id: templateId } : { name: 'New campaign', blocks: [{ type: 'text', text: 'Hi {{ first_name|default:"there" }},\n\n' }] }); go(`/b/${state.brand.id}/campaigns/${r.id}`); })();
-  const newBtn = h('button', { class: 'btn primary', onclick: (e) => (templates.length ? menu(e.currentTarget, [{ label: 'Blank email', onclick: () => create(0) }, '-', { label: 'Start from a saved email' }, ...templates.slice(0, 15).map((t) => ({ label: t.name, onclick: () => create(t.id) }))]) : create(0)) }, icon('plus'), 'New campaign');
+  const createText = act(async () => { const r = await api('POST', B('/campaigns'), { name: 'New text campaign', channel: 'sms', sms_body: '' }); go(`/b/${state.brand.id}/campaigns/${r.id}`); });
+  const newBtn = h('button', { class: 'btn primary', onclick: (e) => menu(e.currentTarget, [{ label: 'Email campaign', icon: icon('mail'), onclick: () => create(0) }, { label: 'Text message campaign', icon: icon('chat'), onclick: () => createText() },
+    ...(templates.length ? ['-', { label: 'Start from a saved email' }, ...templates.slice(0, 15).map((t) => ({ label: t.name, onclick: () => create(t.id) }))] : [])]) }, icon('plus'), 'New campaign');
   return h('div', { class: 'stack' },
-    pagehead('Campaigns', 'One-off emails to a list or segment, such as a newsletter. Nothing sends until you approve it.', newBtn),
+    pagehead('Campaigns', 'One-off emails or texts to a list or segment, such as a newsletter. Nothing sends until you approve it.', newBtn),
     campaigns.length ? h('div', { class: 'card flush' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Campaign'), h('th', {}, 'Status'), h('th', { class: 'num' }, 'Recipients'), h('th', { class: 'num' }, 'Opened'), h('th', { class: 'num' }, 'Clicked'), h('th', {}, 'When'))),
       h('tbody', {}, campaigns.map((c) => {
         const s = c.stats; const out = (s.sent || 0) + (s.dry || 0);
         return h('tr', { class: 'click', tabindex: '0', onclick: () => go(`/b/${state.brand.id}/campaigns/${c.id}`), onkeydown: (e) => { if (e.key === 'Enter') go(`/b/${state.brand.id}/campaigns/${c.id}`); } },
-          h('td', {}, h('b', {}, c.name), h('small', { style: { display: 'block' } }, c.subject || 'No subject yet')), h('td', {}, pill(c.status, c.status === 'sent' && !s.sent && s.dry ? 'Test run done' : null)),
-          h('td', { class: 'num' }, s.total ? num(out) : '–'), h('td', { class: 'num' }, s.sent ? pct(s.opened, s.sent) : '–'), h('td', { class: 'num' }, s.sent ? pct(s.clicked, s.sent) : '–'),
+          h('td', {}, h('b', {}, c.name), h('small', { style: { display: 'block' } }, c.channel === 'sms' ? 'Text: ' + (c.sms_body || 'not written yet').slice(0, 70) : c.subject || 'No subject yet')), h('td', {}, pill(c.status, c.status === 'sent' && !s.sent && s.dry ? 'Test run done' : null)),
+          h('td', { class: 'num' }, s.total ? num(out) : '–'), h('td', { class: 'num' }, c.channel !== 'sms' && s.sent ? pct(s.opened, s.sent) : '–'), h('td', { class: 'num' }, c.channel !== 'sms' && s.sent ? pct(s.clicked, s.sent) : '–'),
           h('td', {}, c.status === 'scheduled' ? `sends ${ago(c.scheduled_at)}` : c.started_at ? ago(c.started_at) : `edited ${ago(c.updated_at)}`));
       })))) : h('div', { class: 'card' }, empty('No campaigns yet', 'Write an email, pick who gets it, review, approve.', null)));
 }
@@ -61,59 +63,95 @@ export async function campaignPage(id) {
   const c = d.campaign;
   const back = h('a', { class: 'crumb', href: link('campaigns') }, '← Campaigns');
   const b = state.brand;
+  const sms = c.channel === 'sms';
+  const what = sms ? 'text' : 'email';
 
   if (c.status !== 'draft') {
     const s = d.stats; const out = (s.sent || 0) + (s.dry || 0);
-    const frame = h('iframe', { sandbox: '', title: 'Email', style: { width: '100%', height: '560px', border: '0', display: 'block' } });
-    api('POST', B('/render'), { content: c }).then((r) => { frame.srcdoc = r.html; }).catch(() => {});
+    const frame = sms ? h('div', { class: 'sms-phone', style: { margin: '18px auto' } }, h('div', { class: 'sms-bubble' }, c.sms_body))
+      : h('iframe', { sandbox: '', title: 'Email', style: { width: '100%', height: '560px', border: '0', display: 'block' } });
+    if (!sms) api('POST', B('/render'), { content: c }).then((r) => { frame.srcdoc = r.html; }).catch(() => {});
+    else api('POST', B('/sms-preview'), { body: c.sms_body }).then((r) => { frame.firstChild.textContent = r.text; }).catch(() => {});
     if (['scheduled', 'sending'].includes(c.status)) setTimeout(() => { if (location.hash.endsWith(`/campaigns/${id}`)) rerender(); }, 6000);
-    return h('div', { class: 'stack' }, h('div', {}, back, pagehead(c.name, c.subject, pill(c.status),
-      ['scheduled', 'sending'].includes(c.status) ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox(c.status === 'sending' ? 'Stop this campaign?' : 'Cancel the approval?', c.status === 'sending' ? `Emails that already went out stay sent. The ${num(s.queued)} still waiting are cancelled.` : 'It goes back to a draft you can edit.', { label: 'Yes, stop it', danger: true })) { await api('POST', B(`/campaigns/${id}/cancel`), {}); rerender(); } }) }, c.status === 'sending' ? 'Stop sending' : 'Cancel approval') : null,
-      h('button', { class: 'btn', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/duplicate`), {}); go(`/b/${b.id}/campaigns/${r.id}`); }) }, 'Duplicate'))),
+    return h('div', { class: 'stack' }, h('div', {}, back, pagehead(c.name, sms ? 'Text message campaign' : c.subject, pill(c.status),
+      ['scheduled', 'sending'].includes(c.status) ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox(c.status === 'sending' ? 'Stop this campaign?' : 'Cancel the approval?', c.status === 'sending' ? `Messages that already went out stay sent. The ${num(s.queued)} still waiting are cancelled.` : 'It goes back to a draft you can edit.', { label: 'Yes, stop it', danger: true })) { await api('POST', B(`/campaigns/${id}/cancel`), {}); rerender(); } }) }, c.status === 'sending' ? 'Stop sending' : 'Cancel approval') : null,
+      c.status === 'sent' && !s.sent && s.dry ? h('button', { class: 'btn primary', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/duplicate`), {}); toast(b.live ? 'Here is a fresh copy. Review and approve it to send for real.' : 'Here is a fresh copy. Take the brand live in Settings, then review and approve it.'); go(`/b/${b.id}/campaigns/${r.id}`); }) }, 'Send this for real…') : null,
+      h('button', { class: 'btn', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/duplicate`), {}); go(`/b/${b.id}/campaigns/${r.id}`); }) }, 'Duplicate'),
+      ['sent', 'cancelled'].includes(c.status) ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox('Delete this campaign?', 'Its numbers go with it. The messages themselves stay in the Outbox.', { label: 'Delete', danger: true })) { await api('DELETE', B('/campaigns/' + id)); go(`/b/${b.id}/campaigns`); } }) }, 'Delete') : null)),
     c.status === 'scheduled' ? h('div', { class: 'note' }, `Approved. It starts ${when(c.scheduled_at)}.`) : null,
-    !s.sent && s.dry ? h('div', { class: 'note warn' }, `This was a test-mode run. ${num(s.dry)} emails were written to the Outbox and nobody was emailed.`) : null,
-    h('div', { class: 'grid cols-4' },
-      h('div', { class: 'card stat' }, h('b', {}, num(out)), h('span', {}, s.sent ? 'Sent' : 'Written out')), h('div', { class: 'card stat' }, h('b', {}, pct(s.opened, s.sent)), h('span', {}, `Opened (${num(s.opened)})`)),
-      h('div', { class: 'card stat' }, h('b', {}, pct(s.clicked, s.sent)), h('span', {}, `Clicked (${num(s.clicked)})`)),
+    d.paused && c.status === 'sending' ? h('div', { class: 'note bad', role: 'alert' }, h('b', {}, 'Sending is paused. '), `Your sending service refused the last message: ${d.paused.reason} Nobody was skipped. It tries again ${ago(d.paused.until)}; fix the problem in Settings to get going sooner.`) : null,
+    s.failed && c.status !== 'cancelled' ? h('div', { class: 'note warn' }, `${count(s.failed, 'message')} failed. `, h('a', { href: link('outbox') }, 'See why in the Outbox'), '. ',
+      h('button', { class: 'btn small', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/retry-failed`), {}); toast(r.retried ? `Trying ${count(r.retried, 'message')} again.` : 'Nothing can be retried safely: these may already have arrived.'); rerender(); }) }, 'Try the failed ones again')) : null,
+    !s.sent && s.dry ? h('div', { class: 'note warn' }, `This was a practice run. ${count(s.dry, what)} went to the Outbox and nobody was contacted. `, h('a', { href: link('outbox') }, 'Read them in the Outbox'), '. When you are happy, press "Send this for real".') : null,
+    h('div', { class: 'grid ' + (sms ? 'cols-2' : 'cols-4') },
+      h('div', { class: 'card stat' }, h('b', {}, num(out)), h('span', {}, s.sent ? 'Sent' : 'Written out')), sms ? null : h('div', { class: 'card stat' }, h('b', {}, pct(s.opened, s.sent)), h('span', {}, `Opened (${num(s.opened)})`)),
+      sms ? null : h('div', { class: 'card stat' }, h('b', {}, pct(s.clicked, s.sent)), h('span', {}, `Clicked (${num(s.clicked)})`)),
       h('div', { class: 'card stat' }, h('b', {}, num((s.queued || 0))), h('span', {}, 'Still waiting'), (s.failed || s.skipped) ? h('small', {}, `${num(s.failed)} failed · ${num(s.skipped)} skipped`) : null)),
     h('div', { class: 'card flush' }, frame));
   }
 
   let name = c.name;
   const aud = structuredClone(c.audience);
-  let saved = { name, audience: structuredClone(aud), ...pickContent(c) };
-  const ed = emailEditor(c, {});
-  const now = () => ({ name, audience: aud, ...pickContent(ed.get()) });
+  const ed = sms ? smsEditor(c.sms_body, {}) : emailEditor(c, {});
+  const content = () => (sms ? { sms_body: ed.get() } : pickContent(ed.get()));
+  let saved = { name, audience: structuredClone(aud), ...content() };
+  const now = () => ({ name, audience: aud, ...content() });
   setDirty(() => !same(saved, now()));
   const save = async () => { await api('PATCH', B('/campaigns/' + id), now()); saved = structuredClone(now()); };
-  const countEl = h('div', { class: 'note' }, `${num(d.audience.eligible)} people would get this.`);
+  const leftOut = (n) => (n ? ` ${num(n)} more are in this audience but ${sms ? 'have not agreed to texts or have no mobile number' : 'are not subscribed'}, so they are left out.` : '');
+  const countEl = h('div', { class: 'note' }, `${people(d.audience.eligible)} would get this.` + leftOut(d.audience.left_out));
   let t;
-  const recount = () => { clearTimeout(t); t = setTimeout(async () => { try { await save(); const r = await api('GET', B('/campaigns/' + id)); countEl.textContent = `${num(r.audience.eligible)} people would get this.` + (r.audience.left_out ? ` ${num(r.audience.left_out)} more are in this audience but are not subscribed, so they are left out.` : ''); } catch (e) { countEl.textContent = e.message; } }, 300); };
+  const recount = () => { clearTimeout(t); t = setTimeout(async () => { try { await save(); const r = await api('GET', B('/campaigns/' + id)); countEl.textContent = `${people(r.audience.eligible)} would get this.` + leftOut(r.audience.left_out); } catch (e) { countEl.textContent = e.message; } }, 300); };
   const toggle = (key, idv) => (on) => { aud[key] = on ? [...new Set([...aud[key], idv])] : aud[key].filter((x) => x !== idv); recount(); };
-  const group = (title, key, items) => (items.length ? h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, title), items.map((x) => check(x.name + (x.subscribed != null ? ` (${num(x.subscribed)} subscribed)` : ''), aud[key].includes(x.id), toggle(key, x.id)))) : null);
+  const group = (title, key, items) => (items.length ? h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, title), items.map((x) => check(x.name + (x.subscribed != null ? (sms ? ` (${num(x.sms_subscribed)} agreed to texts)` : ` (${num(x.subscribed)} subscribed)`) : ''), aud[key].includes(x.id), toggle(key, x.id)))) : null);
 
   const review = act(async () => {
     await save();
     const r = await api('GET', B('/campaigns/' + id));
     const n = r.audience.eligible;
     let mode = 'now'; let at = '';
+    const problems = [];
+    if (sms) { if (!String(r.campaign.sms_body || '').trim()) problems.push('Write the text message.'); }
+    else {
+      if (!String(r.campaign.subject || '').trim()) problems.push('Add a subject line.');
+      if (!b.from_email) problems.push(['Add a From address in ', h('a', { href: link('settings') }, 'Settings'), '.']);
+      if (!String(b.postal_address || '').trim()) problems.push(['Add your postal address in ', h('a', { href: link('settings') }, 'Settings'), ' (the law requires one on marketing email).']);
+    }
+    if (sms && b.live && b.sms_provider === 'none') problems.push(['Connect a texting service in ', h('a', { href: link('settings') }, 'Settings'), '.']);
+    if (!n) problems.push(sms ? 'Pick who gets it. Nobody in this audience has agreed to texts yet.' : 'Pick who gets it. Nobody in this audience is subscribed yet.');
+    const perMin = sms ? b.sms_settings.rate_per_min : b.rate_per_min;
+    const mins = Math.ceil(n / Math.max(1, perMin));
+    const took = mins < 2 ? 'about a minute' : mins < 90 ? `about ${mins} minutes` : `about ${Math.round(mins / 6) / 10} hours`;
+    const later = h('input', { type: 'radio', name: 'w', onchange: () => { mode = 'later'; label(); } });
+    const go2 = h('button', { class: 'btn ' + (b.live ? 'go' : 'primary'), disabled: problems.length > 0 });
+    const label = () => {
+      const t = mode === 'later' && at ? new Date(at) : null;
+      const whenTxt = t && Number.isFinite(t.getTime()) ? `, starting ${when(t.getTime())}` : '';
+      go2.textContent = (b.live ? `Approve and send to ${num(n)}` : `Approve test run (${num(n)})`) + whenTxt;
+    };
+    label();
     const m = modal({
       title: 'Review and approve',
       body: h('div', { class: 'stack' },
-        h('dl', { class: 'kv' }, h('dt', {}, 'Subject'), h('dd', {}, r.campaign.subject || h('b', { style: { color: 'var(--bad)' } }, 'Missing')), h('dt', {}, 'From'), h('dd', {}, `${r.campaign.from_name || b.from_name} <${b.from_email || 'not set'}>`), h('dt', {}, 'Replies go to'), h('dd', {}, r.campaign.reply_to || b.reply_to || b.from_email || 'not set'), h('dt', {}, 'Recipients'), h('dd', {}, `${num(n)} people`)),
-        b.live ? h('div', { class: 'note good' }, h('b', {}, `This sends real email to ${num(n)} people.`), ' It cannot be unsent.')
-          : h('div', { class: 'note warn' }, h('b', {}, 'Test mode: '), `nobody is emailed. ${num(n)} emails are written to the Outbox so you can read them.`),
+        sms ? h('dl', { class: 'kv' }, h('dt', {}, 'Text'), h('dd', { style: { whiteSpace: 'pre-wrap' } }, r.campaign.sms_body || h('b', { style: { color: 'var(--bad)' } }, 'Missing')), h('dt', {}, 'Recipients'), h('dd', {}, `${people(n)} who agreed to texts`))
+          : h('dl', { class: 'kv' }, h('dt', {}, 'Subject'), h('dd', {}, r.campaign.subject || h('b', { style: { color: 'var(--bad)' } }, 'Missing')), h('dt', {}, 'From'), h('dd', {}, `${r.campaign.from_name || b.from_name} <${b.from_email || 'not set'}>`), h('dt', {}, 'Replies go to'), h('dd', {}, r.campaign.reply_to || b.reply_to || b.from_email || 'not set'), h('dt', {}, 'Recipients'), h('dd', {}, people(n))),
+        sms && b.live && b.sms_provider === 'none' ? h('div', { class: 'note warn' }, h('b', {}, 'No texting service is connected, '), `so ${count(n, 'text')} would be written to the Outbox and not sent. Connect one in Settings.`)
+          : b.live ? h('div', { class: 'note good' }, h('b', {}, `This sends a real ${what} to ${people(n)}.`), ' It cannot be unsent.', sms ? ` Texts only go out between ${b.sms_settings.start}:00 and ${b.sms_settings.end}:00 (${b.sms_settings.timezone}); outside that they wait.` : '')
+            : h('div', { class: 'note warn' }, h('b', {}, 'Test mode: '), `nobody is contacted. ${count(n, what)} will be written to the Outbox so you can read ${n === 1 ? 'it' : 'them'}.`),
+        problems.length ? h('div', { class: 'note bad', role: 'alert' }, h('b', {}, 'Before this can be approved:'), h('ul', { style: { margin: '6px 0 0', paddingLeft: '18px' } }, problems.map((p) => h('li', {}, p)))) : null,
+        n ? h('small', {}, `At ${num(perMin)} a minute this takes ${took} to finish. The pace is set in Settings.`) : null,
         h('div', { class: 'stack', style: { gap: '8px' } },
-          h('label', { class: 'check' }, h('input', { type: 'radio', name: 'w', checked: true, onchange: () => { mode = 'now'; } }), 'Start right away'),
-          h('label', { class: 'check' }, h('input', { type: 'radio', name: 'w', onchange: () => { mode = 'later'; } }), h('span', {}, 'Start at ', h('input', { type: 'datetime-local', class: 'inline', 'aria-label': 'Send time', oninput: (e) => { at = e.target.value; } }), h('small', { style: { display: 'block' } }, 'In your own time zone.'))))),
-      actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Keep editing'),
-        h('button', { class: 'btn ' + (b.live ? 'go' : 'primary'), onclick: act(async () => {
-          const ts = mode === 'later' ? new Date(at).getTime() : 'now';
-          if (mode === 'later' && !Number.isFinite(ts)) throw new Error('Pick a date and time.');
-          await api('POST', B(`/campaigns/${id}/approve`), { when: ts, expected: n });
-          m.close(); setDirty(null); toast(b.live ? 'Approved. Sending starts shortly.' : 'Approved. Check the Outbox in a few seconds.'); rerender();
-        }) }, b.live ? `Approve and send to ${num(n)}` : `Approve test run (${num(n)})`)],
+          h('label', { class: 'check' }, h('input', { type: 'radio', name: 'w', checked: true, onchange: () => { mode = 'now'; label(); } }), 'Start right away'),
+          h('label', { class: 'check' }, later, h('span', {}, 'Start at ', h('input', { type: 'datetime-local', class: 'inline', 'aria-label': 'Send time', min: new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 16),
+            oninput: (e) => { at = e.target.value; if (at) { later.checked = true; mode = 'later'; } label(); } }), h('small', { style: { display: 'block' } }, 'In your own time zone.'))))),
+      actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Keep editing'), go2],
     });
+    go2.addEventListener('click', act(async () => {
+      const ts = mode === 'later' ? new Date(at).getTime() : 'now';
+      if (mode === 'later' && !Number.isFinite(ts)) throw new Error('Pick a date and time.');
+      await api('POST', B(`/campaigns/${id}/approve`), { when: ts, expected: n });
+      m.close(); setDirty(null); toast(b.live ? (mode === 'later' ? 'Approved. It starts at the time you picked.' : 'Approved. Sending starts shortly.') : 'Approved. Check the Outbox in a few seconds.'); rerender();
+    }));
   });
 
   return h('div', { class: 'stack' },
@@ -126,8 +164,8 @@ export async function campaignPage(id) {
       h('div', { class: 'grid cols-2' }, group('People on these lists', 'lists', lists), group('People in these segments', 'segments', segments)),
       h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Leave some people out'),
         h('div', { class: 'grid cols-2', style: { marginTop: '10px' } }, group('Not on these lists', 'exclude_lists', lists.map((l) => ({ id: l.id, name: l.name }))), group('Not in these segments', 'exclude_segments', segments))),
-      countEl, h('small', {}, 'Only subscribed people are ever included. Someone on two lists gets one email.')),
-    ed.el);
+      countEl, h('small', {}, sms ? 'Only people who agreed to marketing texts are ever included. Someone on two lists gets one text.' : 'Only subscribed people are ever included. Someone on two lists gets one email.')),
+    sms ? h('div', { class: 'card stack' }, h('h2', {}, 'The text'), ed.el) : ed.el);
 }
 
 // ---------- automations ----------
@@ -137,13 +175,13 @@ export async function flowsPage() {
   const pick = () => {
     const m = modal({
       title: 'New automation', size: 'wide',
-      body: h('div', { class: 'grid cols-2' }, d.recipes.map((r) => h('button', { class: 'card', style: { textAlign: 'left', cursor: 'pointer', font: 'inherit' }, onclick: () => { m.close(); create(r.key); } }, h('h2', {}, r.name), h('p', { class: 'muted', style: { margin: '6px 0 0' } }, r.about)))),
+      body: h('div', { class: 'grid cols-2' }, d.recipes.map((r) => h('button', { class: 'card', style: { textAlign: 'left', cursor: 'pointer', font: 'inherit' }, onclick: () => { m.close(); create(r.key); } }, h('h2', {}, r.name), h('p', { class: 'muted', style: { margin: '6px 0 8px' } }, r.about), r.needs_site ? h('span', { class: 'pill warn' }, 'Needs your website connected') : h('span', { class: 'pill good' }, 'Works right away')))),
     });
   };
   return h('div', { class: 'stack' },
-    pagehead('Automations', 'Emails that send themselves when something happens: someone signs up, an order ships, a birthday comes up.', h('button', { class: 'btn primary', onclick: pick }, icon('plus'), 'New automation')),
+    pagehead('Automations', 'Emails and texts that send themselves when something happens: someone signs up, an order ships, a birthday comes up.', h('button', { class: 'btn primary', onclick: pick }, icon('plus'), 'New automation')),
     d.flows.length ? h('div', { class: 'card flush' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Automation'), h('th', {}, 'Status'), h('th', {}, 'Starts when'), h('th', { class: 'num' }, 'Emails'), h('th', { class: 'num' }, 'In progress'), h('th', { class: 'num' }, 'Finished'))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Automation'), h('th', {}, 'Status'), h('th', {}, 'Starts when'), h('th', { class: 'num' }, 'Messages'), h('th', { class: 'num' }, 'In progress'), h('th', { class: 'num' }, 'Finished'))),
       h('tbody', {}, d.flows.map((f) => h('tr', { class: 'click', tabindex: '0', onclick: () => go(`/b/${state.brand.id}/flows/${f.id}`), onkeydown: (e) => { if (e.key === 'Enter') go(`/b/${state.brand.id}/flows/${f.id}`); } },
         h('td', {}, h('b', {}, f.name), h('small', { style: { display: 'block' } }, f.kind === 'transactional' ? 'Order and account email' : 'Marketing email')), h('td', {}, pill(f.status)),
         h('td', {}, f.trigger.type === 'event' ? `"${f.trigger.event || '…'}" happens` : f.trigger.type === 'list_join' ? 'Someone joins a list' : h('span', { class: 'muted' }, 'Not set')),
@@ -157,6 +195,7 @@ export async function flowPage(id) {
   const b = state.brand;
   const v = { name: f.name, kind: f.kind, trigger: structuredClone(f.trigger), reentry: f.reentry, exit_event: f.exit_event, steps: structuredClone(f.steps) };
   if (!v.trigger.type) v.trigger = { type: 'list_join', list_id: lists[0]?.id || 0 };
+  if (v.trigger.type === 'list_join' && !lists.some((l) => l.id === Number(v.trigger.list_id))) v.trigger.list_id = lists[0]?.id || 0;
   if (v.trigger.type === 'event' && !v.trigger.filter) v.trigger.filter = { match: 'all', conditions: [] };
   let saved = structuredClone(v);
   setDirty(() => !same(saved, v));
@@ -180,10 +219,22 @@ export async function flowPage(id) {
     });
   }
 
+  function editSms(step) {
+    let nm = step.name || '';
+    const ed = smsEditor(step.body, { marketing: v.kind === 'marketing', eventFields });
+    const m = modal({
+      title: 'Edit text message', size: 'wide',
+      body: h('div', { class: 'stack' }, field('Name (only you see this)', input(nm, (x) => { nm = x; }, { placeholder: 'e.g. Day 2: shipping reminder' })), ed.el),
+      actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: act(async () => { step.body = ed.get(); step.name = nm; await save(); m.close(); toast('Saved.'); }) }, 'Save text')],
+    });
+  }
+
   function adder(arr, index) {
     const add = (step) => { arr.splice(index, 0, step); drawCanvas(); };
     return h('button', { class: 'plus', 'aria-label': 'Add a step here', title: 'Add a step', onclick: (e) => menu(e.currentTarget, [
       { label: 'Send an email', icon: icon('mail'), onclick: () => { const s = { id: uid(), type: 'email', name: '', subject: '', preheader: '', mode: 'blocks', blocks: [{ type: 'text', text: 'Hi {{ first_name|default:"there" }},\n\n' }], html: '' }; add(s); editEmail(s); } },
+      { label: 'Send a text', icon: icon('chat'), onclick: () => { const s = { id: uid(), type: 'sms', name: '', body: '' }; add(s); editSms(s); } },
       { label: 'Wait', icon: icon('down'), onclick: () => add({ id: uid(), type: 'delay', amount: 1, unit: 'days' }) },
       { label: 'Split into two paths', icon: icon('flow'), onclick: () => add({ id: uid(), type: 'split', rules: { match: 'all', conditions: [] }, yes: [], no: [] }) },
     ]) }, '+');
@@ -209,6 +260,13 @@ export async function flowPage(id) {
         h('div', { class: 'subject' }, s.subject || h('span', { style: { color: 'var(--bad)' } }, 'No subject line yet')),
         h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => editEmail(s) }, 'Edit email'),
           st ? h('span', { class: 'meta', style: { margin: 0 } }, `${num(st.sent)} ${st.dry === st.sent && st.sent ? 'written (test mode)' : 'sent'}`, st.sent - st.dry > 0 ? ` · ${pct(st.opened, st.sent - st.dry)} opened · ${pct(st.clicked, st.sent - st.dry)} clicked` : '', st.skipped ? ` · ${num(st.skipped)} skipped` : '', st.failed ? ` · ${num(st.failed)} failed` : '') : null));
+    }
+    if (s.type === 'sms') {
+      const st = d.stats.steps[s.id];
+      return h('div', { class: 'node' }, h('header', {}, h('span', { class: 'kind' }, 'Text'), h('b', {}, s.name || ''), up, down, remove),
+        h('div', { class: 'subject' }, s.body ? s.body.slice(0, 120) : h('span', { style: { color: 'var(--bad)' } }, 'Not written yet')),
+        h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn small', onclick: () => editSms(s) }, 'Edit text'),
+          st ? h('span', { class: 'meta', style: { margin: 0 } }, `${num(st.sent)} ${st.dry === st.sent && st.sent ? 'written (test mode)' : 'sent'}`, st.skipped ? ` · ${num(st.skipped)} skipped` : '', st.failed ? ` · ${num(st.failed)} failed` : '') : null));
     }
     return h('div', { class: 'split' },
       h('div', { class: 'node' }, h('header', {}, h('span', { class: 'kind' }, 'Split'), h('b', {}, 'Is this true for the person?'), up, down, remove), h('div', { class: 'sp', style: { height: '8px' } }),
@@ -237,16 +295,16 @@ export async function flowPage(id) {
             h('datalist', { id: 'evnames' }, eventNames.map((n) => h('option', { value: n }))),
             h('details', { open: (t.filter?.conditions || []).length > 0 ? true : null }, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Only when…'), h('div', { class: 'sp', style: { height: '8px' } }),
               rulesBuilder(t.filter, { lists, eventNames, allowEvent: true }))]),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Rules'),
-        field('Kind of email', select([['marketing', 'Marketing'], ['transactional', 'Order and account']], v.kind, (x) => { v.kind = x; drawSettings(); }),
-          v.kind === 'marketing' ? 'Only goes to subscribed people and carries an unsubscribe link.' : 'Goes to anyone it concerns, even without marketing consent. Use only for mail about something they bought or did, never for promotion.'),
+      h('div', { class: 'card stack' }, h('h2', {}, 'Settings for this automation'),
+        field('Kind of message', select([['marketing', 'Marketing'], ['transactional', 'Order and account']], v.kind, (x) => { v.kind = x; drawSettings(); }),
+          v.kind === 'marketing' ? 'Emails only go to subscribed people and carry an unsubscribe link. Texts only go to people who agreed to texts, in daytime hours.' : 'Goes to anyone it concerns, even without marketing consent. Use only for mail about something they bought or did, never for promotion.'),
         field('Can a person go through it again?', select([['once', 'No, once per person'], ['one_at_a_time', 'Yes, but only after they finish the last trip'], ['always', 'Yes, every single time (even overlapping)']], v.reentry, (x) => { v.reentry = x; }),
           'Overlapping suits one email per order or shipment. One at a time suits reminders.'),
         field('Stop early when the person does this', h('input', { type: 'text', value: v.exit_event || '', list: 'evnames2', placeholder: 'e.g. Placed Order (optional)', oninput: (e) => { v.exit_event = e.target.value; } })),
         h('datalist', { id: 'evnames2' }, eventNames.map((n) => h('option', { value: n })))),
       h('div', { class: 'card' }, h('h2', {}, 'So far'),
         h('dl', { class: 'kv', style: { gridTemplateColumns: '1fr auto' } }, h('dt', {}, 'Started'), h('dd', {}, num(d.stats.runs.total)), h('dt', {}, 'In progress'), h('dd', {}, num(d.stats.runs.active)), h('dt', {}, 'Finished'), h('dd', {}, num(d.stats.runs.done)), h('dt', {}, 'Left early'), h('dd', {}, num(d.stats.runs.exited))),
-        h('a', { href: link('outbox'), style: { fontSize: '13px' } }, 'See the emails in the Outbox')));
+        h('a', { href: link('outbox'), style: { fontSize: '13px' } }, 'See the messages in the Outbox')));
   }
   drawSettings(); drawCanvas();
 
@@ -255,7 +313,7 @@ export async function flowPage(id) {
     if (status === 'live') {
       if (r.problems.length) throw new Error(r.problems[0]);
       const ok = await confirmBox('Turn this automation on?', h('div', { class: 'stack' },
-        h('p', {}, b.live ? `${b.name} is live, so from now on this sends real email on its own, to everyone who triggers it.` : `${b.name} is in test mode. The automation runs for real people, but each email is written to the Outbox instead of being sent.`),
+        h('p', {}, b.live ? `${b.name} is live, so from now on this sends real messages on its own, to everyone who triggers it.` : `${b.name} is in test mode. The automation runs for real people, but each message is written to the Outbox instead of being sent.`),
         h('p', { class: 'muted' }, 'People already on the list or who triggered the event earlier are not pulled in. It starts with the next one.')), { label: 'Turn on', go: true });
       if (!ok) return;
     }

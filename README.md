@@ -1,10 +1,14 @@
 # Own Your Email
 
-Self-hosted email marketing for people who run more than one business. Lists, segments, campaigns and automations, with each brand kept fully separate: its own subscribers, look, From address and sending service.
+Self-hosted email and text-message marketing for people who run more than one business. Lists, segments, campaigns and automations, with each brand kept fully separate: its own subscribers, look, From address and sending services.
+
+You run it, so the subscriber list is yours: no per-contact pricing, and nobody can raise the price or close the account.
 
 It is one Node program with no dependencies to install. The database is a single SQLite file. It runs for about $5 a month on Railway, and the sending services it uses have free plans.
 
-**Status: early (0.1).** Built to replace Klaviyo for the author's own small businesses, and still young. Expect rough edges, back up your data, and report what breaks. See [docs/ROADMAP.md](docs/ROADMAP.md).
+**Status: early (0.2).** Being built to replace Klaviyo for the author's own small businesses. Real test emails have gone out through Resend and its bounce webhook is confirmed working; no full campaign to a real list has been sent yet, and texting has only been run against a stand-in for Twilio. Expect rough edges, back up your data, and report what breaks. See [docs/ROADMAP.md](docs/ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
+
+**Licence in one line:** free to use, self-host and change; source-available (not OSI open source) until each version turns MIT after two years. [Details](#license).
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/akZG9w?referralCode=7CpDFq)
 
@@ -32,9 +36,10 @@ It is one Node program with no dependencies to install. The database is a single
 - **People.** Profiles with custom details and a full history of what each person did and received. CSV import that keeps unsubscribes and never fires welcome emails at people who are already on your list.
 - **Lists and segments.** Lists are groups people join. Segments are rules ("subscribed, on Leads, no order in 60 days") that update on their own.
 - **Automations.** Start when someone joins a list or when your site reports an event. Steps are emails, waits and yes/no splits. Runs survive restarts.
-- **Campaigns.** One-off sends to lists and segments. Nothing sends until you review the recipient count and approve.
-- **Email editor.** Blocks (heading, text, button, image) with a live preview, or paste finished HTML. Personal details such as `{{ first_name|default:"there" }}`.
-- **Consent built in.** Marketing email only goes to people who opted in. Unsubscribe link and one-click unsubscribe header on every marketing email. Hard bounces and spam reports block the address for good.
+- **Campaigns.** One-off emails or texts to lists and segments. Nothing sends until you review the recipient count and approve.
+- **Text messages.** Campaigns and automation steps by SMS through your own Twilio account, with separate consent per phone number, STOP and START handled for you, daytime-only sending for marketing texts, and a per-text cost estimate as you write. See [docs/TEXTING.md](docs/TEXTING.md).
+- **Email editor.** Blocks (heading, text, button, image, signature) with word-processor formatting, image upload and a live preview, or paste finished HTML. Personal details such as `{{ first_name|default:"there" }}`.
+- **Consent built in.** Marketing email only goes to people who opted in. Unsubscribe link and one-click unsubscribe header on every marketing email. With Resend's webhook connected, hard bounces and spam reports block the address for good. Sign-up forms can ask people to confirm by email first.
 - **Test mode.** Every brand starts in test mode: the whole system runs, but emails are written to an Outbox instead of being sent. Going live is a deliberate switch.
 - **Sign-up forms** you can link to or embed, and a small **API** for your website.
 - **Sending** through [Resend](https://resend.com) or any SMTP service (Brevo, SMTP2GO, your own mailbox). Own Your Email decides what to send and when; the service delivers it. See [docs/SENDING.md](docs/SENDING.md) for free options and setup.
@@ -57,7 +62,7 @@ Run the tests with `npm test`.
 
 ## Connect your website
 
-Create a key under Settings, then:
+Create a key under Settings → Connect your website, then call the API **from your server, never from code that runs in the browser**: the key is a secret, and these endpoints do not accept browser calls. For a sign-up box on a web page, use a Sign-up form instead.
 
 ```js
 // Something happened. Starts any automation tied to this event.
@@ -85,6 +90,8 @@ await fetch("https://mail.example.com/api/v1/identify", {
 
 `POST /api/v1/unsubscribe` with `{ "email": "…" }` records an opt-out that reached you some other way.
 
+`consent` must be the JSON value `true`. Without it the person is saved with no consent and gets no marketing email. Every field, limit and error is in [docs/API.md](docs/API.md).
+
 ## Moving from another tool
 
 1. Export your subscribers as CSV, including the consent column, and import them. Leave "Start automations" off.
@@ -106,13 +113,18 @@ await fetch("https://mail.example.com/api/v1/identify", {
 | `server/render.js` | Merge tags, block layout, tracking links |
 | `server/rules.js` | Rule engine for segments, triggers and splits |
 | `server/providers/` | Resend and SMTP |
+| `server/sms.js` | Text messages: phone numbers, consent words, quiet hours, Twilio |
+| `server/cli.js` | Backup and owner password reset commands |
 | `web/` | The interface. Plain JavaScript modules, no build step |
 
 ## Things to know
 
 - Open counts are approximate everywhere. Apple Mail and some security scanners load images on their own.
 - You are responsible for only emailing people who agreed to it, and for the laws where your subscribers live (CAN-SPAM, GDPR, CASL and others). Own Your Email gives you the mechanics; it is not legal advice.
-- One process, one SQLite file. That is plenty for small and mid-sized lists and it is the whole point: nothing else to run.
+- One process, one SQLite file. That is plenty for small and mid-sized lists and it is the whole point: nothing else to run. It has been exercised with 12,000 people in one brand; segments are evaluated person by person, so very large lists will be slow.
+- Texting needs your own Twilio account and a number registered with the carriers. US law (the TCPA) requires written consent before marketing texts; the app keeps that consent separate from email consent, but collecting it properly is on you.
+- Every sent email's HTML is kept in the database. There is no automatic clean-up yet.
+- The "Deploy on Railway" button carries the author's Railway referral code.
 
 ## Help and contributing
 
@@ -125,9 +137,10 @@ await fetch("https://mail.example.com/api/v1/identify", {
 [Functional Source License 1.1, MIT future license](LICENSE) (FSL-1.1-MIT). In plain terms:
 
 - **Free to use** for your own businesses, to self-host, to change, and to set up for a client who runs it themselves.
-- **Not allowed:** selling Own Your Email, or a copy of it, as a competing hosted email service.
+- **Not allowed:** offering Own Your Email, or something built from it, to others as a commercial product or service that competes with it, hosted or not.
+- **Agencies and freelancers:** setting it up and running it for a client's own business is allowed. Selling access to it as your own email product is not.
 - **Each version becomes MIT two years after it is released**, with no restrictions at all.
 
-Version 0.1.0 (commit `057b561` and earlier) was released under MIT and stays MIT.
+Version 0.1.0 (commit `057b561` and earlier) was released under MIT and stays MIT. Versions from 0.2.0 are under the licence above.
 
 Made by Mack Levine.

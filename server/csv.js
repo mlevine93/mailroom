@@ -1,5 +1,6 @@
 // CSV in and out, plus the people importer.
-import { upsertProfile, addToList, normEmail, validEmail, suppress } from './audience.js';
+import { upsertProfile, addToList, normEmail, validEmail, suppress, smsUnsubscribe, smsOptOutNumber } from './audience.js';
+import { normPhone } from './sms.js';
 
 export function parseCsv(text) {
   const rows = [];
@@ -34,6 +35,8 @@ const safeCell = (v) => {
 };
 export const toCsv = (rows) => rows.map((r) => r.map(safeCell).join(',')).join('\r\n') + '\r\n';
 
+const SMS_STOP = /^(unsubscribed|optout|optedout|stop|stopped|suppressed)$/;
+const SMS_OUT = /^(unsubscribed|optout|optedout|stop|stopped|suppressed|no|false|0|none|neversubscribed)$/;
 const BLOCKED_WORDS = /^(suppressed|cleaned|bounced|hardbounce|spam|complained|complaint|markedasspam|reportedspam|invalid)$/;
 
 const guess = (header) => {
@@ -41,7 +44,9 @@ const guess = (header) => {
   if (/^(e ?mail|email address)$/.test(h)) return 'email';
   if (/^(first ?name|given name)$/.test(h)) return 'first_name';
   if (/^(last ?name|surname|family name)$/.test(h)) return 'last_name';
-  if (/^(email marketing consent|consent|status|subscription status|email consent)$/.test(h)) return 'consent';
+  if (/^(email marketing consent|consent|status|subscription status|email consent|subscribed|opted in|opt in|accepts marketing|accepts email marketing|email status)$/.test(h)) return 'consent';
+  if (/^(phone|phone number|mobile|mobile number|mobile phone|cell|cell phone)$/.test(h)) return 'phone';
+  if (/^(sms marketing consent|sms consent|text consent|text marketing consent)$/.test(h)) return 'sms_consent';
   return 'prop';
 };
 
@@ -62,7 +67,7 @@ export function importPeople(app, brandId, csv, options = {}) {
   const mapping = Array.isArray(options.mapping) && options.mapping.length === headers.length ? options.mapping : headers.map(guess);
   const emailCol = mapping.indexOf('email');
   if (emailCol < 0) throw Object.assign(new Error('Pick which column holds the email address.'), { status: 400 });
-  const result = { created: 0, updated: 0, invalid: 0, duplicates: 0, added_to_list: 0, unsubscribed_kept: 0, blocked: 0, invalid_rows: [] };
+  const result = { created: 0, updated: 0, invalid: 0, duplicates: 0, added_to_list: 0, unsubscribed_kept: 0, blocked: 0, bad_phones: 0, invalid_rows: [] };
   const seen = new Set();
   const source = String(options.consent_source || 'import').slice(0, 200);
   app.db.tx(() => {
@@ -73,16 +78,31 @@ export function importPeople(app, brandId, csv, options = {}) {
       if (seen.has(email)) {
         // A repeated address is skipped, unless the repeat says it bounced or complained: that always wins.
         const ci = mapping.indexOf('consent');
-        if (ci >= 0 && BLOCKED_WORDS.test(String(row[ci] ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ''))) { suppress(app, brandId, email, 'imported'); result.blocked++; }
+        const word = ci >= 0 ? String(row[ci] ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '') : '';
+        if (BLOCKED_WORDS.test(word)) { suppress(app, brandId, email, 'imported'); result.blocked++; }
+        // A repeat that says "unsubscribed" wins too: an opt-out anywhere in the file is kept.
+        else if (/^(unsubscribed|no|false|0|optout|optedout)$/.test(word)) { upsertProfile(app, brandId, { email }, { status: 'unsubscribed', source }); result.unsubscribed_kept++; }
+        const si = mapping.indexOf('sms_consent'); const pi = mapping.indexOf('phone');
+        const sw = si >= 0 ? String(row[si] ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '') : '';
+        if (SMS_OUT.test(sw)) {
+          const person = app.db.get('SELECT * FROM profiles WHERE brand_id = ? AND email = ?', brandId, email);
+          if (SMS_STOP.test(sw) && pi >= 0) smsOptOutNumber(app, brandId, normPhone(row[pi], options.country), 'imported');
+          if (person?.sms_status === 'subscribed') { if (SMS_STOP.test(sw)) smsUnsubscribe(app, person, 'imported as opted out'); else app.db.run(`UPDATE profiles SET sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ?`, person.id); }
+        }
         result.duplicates++; continue;
       }
       seen.add(email);
       const data = { email, props: {} };
       let fileStatus = null;
+      let smsYes = null;
+      let smsStop = false;
+      let smsNo = false;
       mapping.forEach((m, i) => {
         const v = (row[i] ?? '').trim();
         if (!v) return;
         if (m === 'first_name' || m === 'last_name') data[m] = v;
+        else if (m === 'phone') { if (normPhone(v, options.country)) data.phone = v; else result.bad_phones++; }
+        else if (m === 'sms_consent') { const w = v.toLowerCase().replace(/[\s_-]+/g, ''); smsYes = /^(subscribed|yes|true|1|optin|optedin)$/.test(w); smsStop = SMS_STOP.test(w); smsNo = SMS_OUT.test(w) && !smsStop; }
         else if (m === 'consent') {
           const c = v.toLowerCase().replace(/[\s_-]+/g, '');
           if (/^(subscribed|yes|true|1|optin|optedin)$/.test(c)) fileStatus = 'subscribed';
@@ -93,7 +113,12 @@ export function importPeople(app, brandId, csv, options = {}) {
       });
       const status = fileStatus === 'unsubscribed' || fileStatus === 'blocked' ? 'unsubscribed' : fileStatus === 'subscribed' || (fileStatus === null && options.consent) ? 'subscribed' : 'none';
       if (status === 'unsubscribed') result.unsubscribed_kept++;
-      const { profile, created } = upsertProfile(app, brandId, data, { status, source });
+      // Agreement to texts only counts for a valid number in this same row.
+      const { profile, created } = upsertProfile(app, brandId, data, { status, source, sms_consent: !!data.phone && (smsYes === null ? !!options.sms_consent : smsYes), sms_source: source, country: options.country });
+      // A row that says this number opted out is an opt-out, including for someone already on file.
+      if (smsStop) { if (data.phone) smsOptOutNumber(app, brandId, normPhone(data.phone, options.country), 'imported'); if (profile.phone) smsUnsubscribe(app, profile, 'imported as opted out'); }
+      // "no" means they have not agreed: an agreement already on file ends, without the permanence of a STOP.
+      else if (smsNo && profile.sms_status === 'subscribed') app.db.run(`UPDATE profiles SET sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ?`, profile.id);
       created ? result.created++ : result.updated++;
       if (fileStatus === 'blocked') { suppress(app, brandId, email, 'imported'); result.blocked++; }
       if (options.list_id && addToList(app, brandId, Number(options.list_id), profile.id, { source, trigger: !!options.trigger_flows })) result.added_to_list++;

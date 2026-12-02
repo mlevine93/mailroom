@@ -25,6 +25,7 @@ const ICONS = {
   send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
   flow: 'M6 3v6a3 3 0 003 3h6a3 3 0 013 3v6M6 3a2 2 0 100 .01M18 21a2 2 0 100-.01M6 9v12',
   mail: 'M3 6h18v12H3zM3 7l9 7 9-7',
+  chat: 'M4 5h16v11H9l-5 4z',
   inbox: 'M3 13l3-8h12l3 8v6H3zM3 13h5l1 3h6l1-3h5',
   form: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3',
   cog: 'M12 15a3 3 0 100-6 3 3 0 000 6zM19 12a7 7 0 00-.1-1.3l2-1.5-2-3.4-2.3 1a7 7 0 00-2.2-1.3L14 3h-4l-.4 2.5a7 7 0 00-2.2 1.3l-2.3-1-2 3.4 2 1.5a7 7 0 000 2.6l-2 1.5 2 3.4 2.3-1a7 7 0 002.2 1.3L10 21h4l.4-2.5a7 7 0 002.2-1.3l2.3 1 2-3.4-2-1.5c.07-.42.1-.86.1-1.3z',
@@ -41,40 +42,83 @@ export function icon(name) {
 }
 
 export async function api(method, path, body) {
-  const res = await fetch(path, {
-    method, credentials: 'same-origin',
-    headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(state.csrf ? { 'X-CSRF': state.csrf } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method, credentials: 'same-origin',
+      headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(state.csrf ? { 'X-CSRF': state.csrf } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new Error(method === 'GET' ? 'Could not reach the app. Check your internet connection and try again.' : 'Could not reach the app, so nothing was saved. Check your internet connection and try again.');
+  }
   let data = null;
   try { data = await res.json(); } catch { /* not JSON */ }
-  if (res.status === 401 && !path.startsWith('/api/login') && !path.startsWith('/api/session')) { location.reload(); throw new Error('Please sign in again.'); }
-  if (!res.ok) throw new Error(data?.error || `Something went wrong (${res.status}).`);
+  if (res.status === 401 && !path.startsWith('/api/login') && !path.startsWith('/api/session')) {
+    // Signed out in the middle of writing something: keep the page so the work is not lost.
+    if (isDirty()) throw new Error('You were signed out, so this was not saved. Open the app in a new tab, sign in there, then come back and save again.');
+    location.reload(); throw new Error('Please sign in again.');
+  }
+  if (!res.ok) throw new Error(data?.error || (res.status >= 500 ? 'That did not work, and nothing was changed. Try again in a moment; if it keeps happening, restart the app and check its log.' : `Something went wrong (${res.status}).`));
   return data;
 }
 export const B = (path = '') => `/api/admin/b/${state.brand.id}${path}`;
 
 export function toast(message, bad = false) {
-  const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, message);
-  document.getElementById('toasts').append(t);
-  setTimeout(() => t.remove(), bad ? 7000 : 3200);
+  const t = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : null }, h('span', {}, message),
+    bad ? h('button', { class: 'toast-x', 'aria-label': 'Dismiss', onclick: () => t.remove() }, '×') : null);
+  const box = document.getElementById('toasts');
+  if (bad) [...box.querySelectorAll('.toast.bad')].slice(0, -2).forEach((x) => x.remove());
+  box.append(t);
+  setTimeout(() => t.remove(), bad ? 30000 : 3200);
 }
 // Wrap a click handler: disable the button while it runs and show any error.
 export const act = (fn) => async (e) => {
   const btn = e?.currentTarget?.tagName === 'BUTTON' ? e.currentTarget : null;
-  if (btn) btn.disabled = true;
-  try { await fn(e); } catch (err) { toast(err.message, true); } finally { if (btn) btn.disabled = false; }
+  if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+  const slow = btn ? setTimeout(() => btn.classList.add('busy'), 400) : null;
+  try { await fn(e); } catch (err) { toast(err.message, true); } finally { clearTimeout(slow); if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.classList.remove('busy'); } }
 };
 
 export function modal({ title, body, actions = [], size = '', onClose }) {
   const last = document.activeElement;
-  const close = () => { scrim.remove(); document.removeEventListener('keydown', onKey); onClose?.(); last?.focus?.(); };
-  const onKey = (e) => { if (e.key === 'Escape' && document.querySelectorAll('.scrim').length && scrim === [...document.querySelectorAll('.scrim')].pop()) close(); };
+  const app = document.getElementById('app');
+  let touched = false;
+  const top = () => scrim === [...document.querySelectorAll('.scrim')].pop();
+  const close = () => {
+    scrim.remove(); document.removeEventListener('keydown', onKey);
+    const below = [...document.querySelectorAll('.scrim')].pop();
+    if (below) below.inert = false; else if (app) app.inert = false;
+    onClose?.(); last?.focus?.();
+  };
+  // Escape, the X and a click outside all ask first when something was typed. The dialog's own buttons close it directly.
+  let asking = false;
+  const tryClose = async () => {
+    if (!touched || !actions.length) return close();
+    if (asking) return;
+    asking = true;
+    const yes = await confirmBox('Close without saving?', 'What you typed in this box will be lost.', { label: 'Close without saving', danger: true });
+    asking = false;
+    if (yes) close();
+  };
+  const onKey = (e) => {
+    if (!top()) return;
+    if (e.key === 'Escape') { e.preventDefault(); tryClose(); return; }
+    if (e.key !== 'Tab') return;
+    // Keep Tab inside the dialog.
+    const f = [...box.querySelectorAll('a[href], button, input, select, textarea, [contenteditable=true], [tabindex]:not([tabindex="-1"])')].filter((x) => !x.disabled && x.offsetParent !== null);
+    if (!f.length) return;
+    if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+  };
   const box = h('div', { class: 'modal ' + size, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-    h('header', {}, h('h2', {}, title), h('button', { class: 'btn ghost small', 'aria-label': 'Close', onclick: () => close() }, icon('x'))),
+    h('header', {}, h('h2', {}, title), h('button', { class: 'btn ghost small', 'aria-label': 'Close', onclick: () => tryClose() }, icon('x'))),
     body,
     actions.length ? h('footer', {}, actions) : null);
-  const scrim = h('div', { class: 'scrim', onmousedown: (e) => { if (e.target === scrim) close(); } }, box);
+  box.addEventListener('input', () => { touched = true; });
+  const scrim = h('div', { class: 'scrim', onmousedown: (e) => { if (e.target === scrim) tryClose(); } }, box);
+  const under = [...document.querySelectorAll('.scrim')].pop();
+  if (under) under.inert = true; else if (app) app.inert = true;
   document.body.append(scrim);
   document.addEventListener('keydown', onKey);
   (box.querySelector('input, textarea, select') || box.querySelector('button.primary') || box.querySelector('button'))?.focus();
@@ -98,15 +142,27 @@ export function menu(anchor, items) {
     it === '-' ? h('hr') : it.label && !it.onclick && !it.href ? h('div', { class: 'lbl' }, it.label)
       : it.href ? h('a', { href: it.href, role: 'menuitem', onclick: () => el.remove() }, it.icon, it.label)
         : h('button', { role: 'menuitem', onclick: () => { el.remove(); it.onclick(); } }, it.icon, it.label)));
-  document.body.append(el);
+  // Inside a dialog the page behind is switched off, so the menu must live in the dialog's layer.
+  const layer = [...document.querySelectorAll('.scrim')].pop();
+  (layer || document.body).append(el);
   const r = anchor.getBoundingClientRect();
-  el.style.left = Math.max(8, Math.min(r.left + scrollX, scrollX + innerWidth - el.offsetWidth - 8)) + 'px';
-  const below = r.bottom + scrollY + 6;
-  el.style.top = (r.bottom + el.offsetHeight + 12 > innerHeight ? Math.max(scrollY + 8, r.top + scrollY - el.offsetHeight - 6) : below) + 'px';
+  const sx = layer ? 0 : scrollX; const sy = layer ? 0 : scrollY;
+  if (layer) el.style.position = 'fixed';
+  el.style.left = Math.max(8, Math.min(r.left + sx, sx + innerWidth - el.offsetWidth - 8)) + 'px';
+  const below = r.bottom + sy + 6;
+  el.style.top = (r.bottom + el.offsetHeight + 12 > innerHeight ? Math.max(sy + 8, r.top + sy - el.offsetHeight - 6) : below) + 'px';
   const off = (e) => { if (!el.contains(e.target)) { el.remove(); document.removeEventListener('mousedown', off); } };
   setTimeout(() => document.addEventListener('mousedown', off));
   el.querySelector('button, a')?.focus();
-  el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { el.remove(); anchor.focus(); } });
+  // Arrow keys move through the menu; Escape closes only the menu, not a dialog behind it.
+  el.addEventListener('keydown', (e) => {
+    const items = [...el.querySelectorAll('button, a')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); el.remove(); anchor.focus(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus(); }
+  });
+
   return el;
 }
 
@@ -124,6 +180,9 @@ export const seg = (options, value, onchange) => {
 };
 
 export const num = (n) => Number(n || 0).toLocaleString('en-US');
+// "1 person", "2 people", "1 text", "3 texts"
+export const count = (n, one, many) => `${num(n)} ${Number(n) === 1 ? one : many || one + 's'}`;
+export const people = (n) => count(n, 'person', 'people');
 export const pct = (a, b) => (b ? Math.round((100 * (a || 0)) / b) + '%' : '–');
 export const when = (ts) => (ts ? new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '–');
 export const day = (ts) => (ts ? new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '–');

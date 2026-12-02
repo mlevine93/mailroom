@@ -1,7 +1,7 @@
 import { h, fill, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, num, when, day, copy, icon, go, setDirty } from '../ui.js';
 import { loadBrands, rerender } from '../app.js';
 import { FONTS } from '../richtext.js';
-import { richEditor, loadSignatures, forgetSignatures } from '../components.js';
+import { richEditor, loadSignatures, forgetSignatures, uploadButton } from '../components.js';
 
 const BODY_SIZES = [9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18, 20];
 
@@ -11,7 +11,8 @@ export async function settingsPage() {
   const v = { name: b.name, from_name: b.from_name, from_email: b.from_email, reply_to: b.reply_to, postal_address: b.postal_address, website: b.website, logo_url: b.logo_url, theme: { ...b.theme } };
   let saved = JSON.stringify(v);
   setDirty(() => saved !== JSON.stringify(v));
-  const reload = async () => { await loadBrands(); rerender(); };
+  // Saving one card must not throw away edits typed into another.
+  const reload = async () => { if (saved !== JSON.stringify(v)) { await api('PATCH', B(''), v); saved = JSON.stringify(v); } await loadBrands(); rerender(); };
 
   // look preview
   const frame = h('iframe', { sandbox: '', title: 'Sample email', style: { width: '100%', height: '430px', border: '1px solid var(--line)', borderRadius: '10px' } });
@@ -33,7 +34,12 @@ export async function settingsPage() {
     if (pv.provider === 'smtp' && !pv.provider_config.secure) pv.provider_config.secure = 'tls';
     fill(provBox, ...[
       field('Service', select([['none', 'None yet (test mode only)'], ...Object.entries(P).map(([k, x]) => [k, x.label])], pv.provider, (x) => { pv.provider = x; pv.provider_config = x === b.provider ? { ...b.provider_config } : {}; drawProvider(); })),
-      pv.provider === 'resend' ? h('div', { class: 'note' }, 'Resend has a free plan; check their site for its current limits. Create an account, verify your domain there, then paste an API key here.') : null,
+      pv.provider === 'resend' ? h('div', { class: 'note' }, h('b', {}, 'Five steps, about 15 minutes:'), h('ol', { style: { margin: '6px 0 0', paddingLeft: '20px' } },
+        h('li', {}, 'Make a free account at ', h('a', { href: 'https://resend.com/signup', target: '_blank', rel: 'noopener' }, 'resend.com'), '.'),
+        h('li', {}, 'In Resend, open ', h('a', { href: 'https://resend.com/domains', target: '_blank', rel: 'noopener' }, 'Domains'), ', add your domain (a subdomain such as mail.yourbusiness.com is safest), and copy the records it shows.'),
+        h('li', {}, 'Add those records at the company where you bought your domain (its "DNS" page). Wait until Resend says Verified.'),
+        h('li', {}, 'In Resend, open ', h('a', { href: 'https://resend.com/api-keys', target: '_blank', rel: 'noopener' }, 'API keys'), ', create one with "Sending access", and paste it below.'),
+        h('li', {}, 'Save, then use "Check my domain" and "Send me a test email" on this page.'))) : null,
       pv.provider === 'smtp' ? h('div', { class: 'note' }, 'Works with any mailbox. For Google Workspace: host smtp.gmail.com, port 465, security TLS, and an app password. Mailbox providers cap daily volume and are built for person-to-person mail, so use this for small lists. Some hosts block mail ports: on Railway\'s Free, Trial and Hobby plans SMTP cannot connect, so use Resend there. Setup steps: docs/SENDING.md in the project.') : null,
       p ? h('div', { class: 'grid cols-2' }, p.fields.map((f) => f === 'secure'
         ? field(LABEL[f], select([['tls', 'TLS (port 465)'], ['starttls', 'STARTTLS (port 587)']], pv.provider_config.secure || 'tls', (x) => { pv.provider_config.secure = x; }))
@@ -44,9 +50,45 @@ export async function settingsPage() {
           field('Webhook signing secret', input('', (x) => { pv.provider_config.webhook_secret = x; }, { type: 'password', autocomplete: 'new-password', placeholder: b.has_webhook_secret ? 'Saved. Leave blank to keep it.' : 'whsec_…' })))) : null,
       h('div', { class: 'grid cols-2' }, field('Fastest pace (emails per minute)', input(pv.rate_per_min, (x) => { pv.rate_per_min = Number(x) || 30; }, { type: 'number', min: 1, max: 600 }), 'Slower is kinder to a new sending domain.'),
         h('div', { class: 'stack', style: { gap: '8px', paddingTop: '22px' } }, check('Count opens', pv.track_opens, (x) => { pv.track_opens = x; }), check('Count link clicks', pv.track_clicks, (x) => { pv.track_clicks = x; }))),
-      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), pv); toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
+      h('div', { class: 'row' }, h('div', { class: 'grow' }),
+        b.provider !== 'none' ? h('button', { class: 'btn', onclick: act(async () => {
+          const r = await api('POST', B('/test-send'), { to: state.email, marketing: false, content: { subject: `It works: ${b.name} can send email`, mode: 'blocks', blocks: [{ type: 'text', text: 'This is a test from your own email app. If you are reading it in your inbox, sending is set up correctly.' }] } });
+          if (r.message.status === 'sent') toast(`Sent to ${state.email}. Check your inbox (and the spam folder, the first time).`); else toast(`It did not send: ${r.message.reason}`, true);
+        }) }, 'Send me a test email') : null,
+        h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), pv); toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
   }
   drawProvider();
+
+  // text messages
+  const SP = state.meta.sms_providers || {};
+  const sv = { sms_provider: b.sms_provider || 'none', sms_config: { ...(b.sms_config || {}) }, sms_settings: { ...b.sms_settings } };
+  const smsBox = h('div', { class: 'stack' });
+  const ZONES = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'America/Toronto', 'America/Vancouver', 'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Australia/Sydney'];
+  const hours = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((n) => [n, n === 0 ? 'midnight' : n === 12 ? 'noon' : n < 12 ? `${n} am` : `${n - 12} pm`]);
+  function drawSms() {
+    const on = sv.sms_provider !== 'none';
+    fill(smsBox, ...[
+      field('Service', select([['none', 'None yet (texts are written to the Outbox only)'], ...Object.entries(SP).map(([k, x]) => [k, x.label])], sv.sms_provider, (x) => { sv.sms_provider = x; drawSms(); })),
+      on ? h('div', { class: 'note' }, 'You need a Twilio account and a number that is approved for business texting. In the US that means registering your brand and campaign with the carriers first (Twilio calls it A2P 10DLC, or toll-free verification); Twilio walks you through it and unregistered numbers get blocked. Twilio bills you for each text.') : null,
+      on ? h('div', { class: 'grid cols-2' },
+        field('Account SID', input(sv.sms_config.account_sid || '', (x) => { sv.sms_config.account_sid = x.trim(); }, { autocomplete: 'off', placeholder: 'AC…' })),
+        field('Auth Token', input('', (x) => { sv.sms_config.auth_token = x.trim(); }, { type: 'password', autocomplete: 'new-password', placeholder: b.has_sms_secret && sv.sms_provider === b.sms_provider ? 'Saved. Leave blank to keep it.' : '' }))) : null,
+      on ? field('Texts are sent from', input(sv.sms_config.from || '', (x) => { sv.sms_config.from = x.trim(); }, { placeholder: '(555) 555-0100  or  MG… (Messaging Service)' }), 'Your Twilio phone number, or a Messaging Service SID.') : null,
+      on ? h('details', { open: true }, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Replies and STOP requests (required)'),
+        h('div', { class: 'stack', style: { marginTop: '10px' } }, h('p', { class: 'muted' }, 'In Twilio, open your phone number (or Messaging Service) and paste this address under "A message comes in" as a webhook, method POST. It is how STOP, START and replies reach this app, so people who opt out are never texted again.'),
+          h('div', { class: 'row' }, h('code', { class: 'grow', style: { wordBreak: 'break-all' } }, b.sms_webhook_url), h('button', { class: 'btn small', onclick: () => copy(b.sms_webhook_url) }, 'Copy')),
+          state.meta.local ? h('div', { class: 'note warn' }, 'This copy runs on your own computer, so Twilio cannot reach that address until it is online.') : null)) : null,
+      h('div', { class: 'grid cols-3' },
+        field('Earliest', select(hours(6, 12), sv.sms_settings.start, (x) => { sv.sms_settings.start = Number(x); })),
+        field('Latest', select(hours(13, 22), sv.sms_settings.end, (x) => { sv.sms_settings.end = Number(x); })),
+        field('Time zone', select(ZONES.includes(sv.sms_settings.timezone) ? ZONES.map((z) => [z, z.split('/')[1].replace('_', ' ')]) : [[sv.sms_settings.timezone, sv.sms_settings.timezone], ...ZONES.map((z) => [z, z.split('/')[1].replace('_', ' ')])], sv.sms_settings.timezone, (x) => { sv.sms_settings.timezone = x; }))),
+      h('small', {}, 'Marketing texts only go out between these hours. One that comes due at night waits for morning. Order and account texts are not held. If your customers are spread across time zones, pick hours that are daytime for all of them.'),
+      h('div', { class: 'grid cols-2' },
+        field('Fastest pace (texts per minute)', input(sv.sms_settings.rate_per_min, (x) => { sv.sms_settings.rate_per_min = Number(x) || 30; }, { type: 'number', min: 1, max: 600 })),
+        field('Country code for numbers typed without one', input(sv.sms_settings.country, (x) => { sv.sms_settings.country = x; }, { inputmode: 'numeric' }), '1 is the US and Canada.')),
+      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), sv); toast('Text message settings saved.'); await reload(); }) }, 'Save text settings'))].filter(Boolean));
+  }
+  drawSms();
 
   // domain check
   const dnsBox = h('div', {});
@@ -61,7 +103,7 @@ export async function settingsPage() {
 
   // go live
   const liveCard = h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Test mode or live'), pill(b.live ? 'live' : 'dry', b.live ? 'Live' : 'Test mode')),
-    h('p', { class: 'muted', style: { margin: 0 } }, b.live ? 'Approved campaigns and automations that are on send real email.' : 'Everything runs exactly as it would live, except that emails are written to the Outbox instead of being sent. Use this to check a new brand end to end.'),
+    h('p', { class: 'muted', style: { margin: 0 } }, b.live ? 'Approved campaigns and automations that are on send real emails and texts.' : 'Everything runs exactly as it would live, except that emails and texts are written to the Outbox instead of being sent. Use this to check a new brand end to end.'),
     state.meta.local && !b.live ? h('div', { class: 'note warn' }, 'This copy runs on your own computer. Going live needs it online at a public address, so that unsubscribe links and open tracking work for the people you email.') : null,
     h('div', {}, b.live
       ? h('button', { class: 'btn', onclick: act(async () => { await api('PATCH', B(''), { live: false }); toast('Back in test mode.'); await reload(); }) }, 'Switch back to test mode')
@@ -160,7 +202,7 @@ await fetch("${base}/api/v1/identify", {
         field('Replies go to (optional)', input(v.reply_to, (x) => { v.reply_to = x; }, { type: 'email', placeholder: 'Same as the From address' })),
         field('Postal address', input(v.postal_address, (x) => { v.postal_address = x; }), 'Printed at the bottom of marketing email. US law (CAN-SPAM) requires a real mailing address.'),
         field('Website', input(v.website, (x) => { v.website = x; }, { placeholder: 'https://' })),
-        field('Logo image link (optional)', input(v.logo_url, (x) => { v.logo_url = x; }, { placeholder: 'https://…/logo.png' }), 'Shown at the top of every designed email.'),
+        (() => { const logo = input(v.logo_url, (x) => { v.logo_url = x; }, { placeholder: 'https://…/logo.png' }); return h('div', { class: 'row', style: { alignItems: 'flex-end' } }, h('div', { class: 'grow' }, field('Logo (optional)', logo, 'Shown at the top of every designed email. Upload one or paste a link.')), uploadButton((url) => { logo.value = url; v.logo_url = url; })); })(),
         h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: saveBrand }, 'Save'))),
       h('div', { class: 'card stack' }, h('h2', {}, 'How the email looks'),
         h('div', { class: 'grid cols-3' }, color('primary', 'Buttons'), color('link', 'Links'), color('button_text', 'Button text'), color('text', 'Text'), color('bg', 'Page background'), color('card', 'Email background'), color('muted', 'Footer text')),
@@ -179,6 +221,9 @@ await fetch("${base}/api/v1/identify", {
         h('p', { class: 'muted', style: { margin: 0 } }, 'Three records decide whether inboxes trust mail from your address.'),
         h('div', { class: 'row' }, h('div', { class: 'grow' }, input('', (x) => { selector = x.trim(); }, { placeholder: 'DKIM selector (optional)', 'aria-label': 'DKIM selector', style: 'margin:0' })), h('button', { class: 'btn', onclick: runDns }, 'Check my domain')),
         dnsBox)),
+    h('div', { class: 'card stack', id: 'texts' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Text messages'), pill(b.sms_provider === 'none' ? 'draft' : 'live', b.sms_provider === 'none' ? 'Not connected' : 'Connected')),
+      h('p', { class: 'muted', style: { margin: 0 } }, 'Send texts in campaigns and automations, alongside email. Texts need their own permission from each person: an email subscriber has not agreed to texts.'),
+      smsBox),
     h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your website'), state.role === 'owner' ? h('button', { class: 'btn', onclick: newKey }, icon('plus'), 'New key') : null),
       h('p', { class: 'muted', style: { margin: 0 } }, 'Your site or scripts tell Own Your Email when someone signs up, buys or cancels. Each key works for this brand only.'),
       keys.keys.length ? h('table', {}, h('tbody', {}, keys.keys.map((k) => h('tr', {}, h('td', {}, h('b', {}, k.name)), h('td', { class: 'mono' }, k.prefix + '…'), h('td', {}, k.last_used_at ? `last used ${when(k.last_used_at)}` : 'never used'),

@@ -1,0 +1,57 @@
+# Text messages
+
+Own Your Email can send texts (SMS) in campaigns and as steps in automations, next to email. It uses your own [Twilio](https://www.twilio.com) account: Twilio delivers the texts and bills you for each one.
+
+**Status:** new in 0.2. The tests run against a stand-in for Twilio. It has not yet sent a text through a real Twilio account, so send yourself a test before trusting it with customers.
+
+## Before you start: the rules
+
+Texting has stricter rules than email, and breaking them is expensive. This is a plain summary, not legal advice.
+
+- **Written consent first.** In the US, the TCPA requires a person's written agreement before you send them marketing texts. Having their number, or their email consent, is not enough.
+- **Say who you are and how to stop.** The app adds your brand name and "Reply STOP to opt out" to marketing texts that do not already say them.
+- **Daytime only.** Marketing texts go out only inside the hours you set (9 am to 8 pm by default, in the brand's time zone). One that comes due at night waits for morning.
+- **Register your number.** US carriers block business texts from unregistered numbers. In Twilio this is called A2P 10DLC registration (or toll-free verification). Twilio charges for it and approval takes days to weeks.
+
+## Set it up
+
+1. Make a Twilio account, buy a phone number, and complete the registration Twilio asks for.
+2. In Own Your Email: **Settings → Text messages**. Choose **Twilio** and paste the **Account SID**, **Auth Token** and the number texts are sent from (or a Messaging Service SID starting with `MG`).
+3. Copy the address shown under **Replies and STOP requests**. In Twilio, open the phone number (or Messaging Service) and paste it under **A message comes in**, as a webhook, method POST. This is required: it is how opt-outs reach the app.
+4. Set the hours, time zone and pace. Save.
+5. Write a text campaign and use **Send a test** to text your own phone.
+
+The app must be online at a public address for step 3 to work.
+
+## Collecting consent
+
+Each person has two separate permissions: one for email, one for texts. A person only gets marketing texts when their text status is **Agreed to texts**.
+
+- **Sign-up forms:** edit a form and tick **Also offer text messages**. The form gains an optional mobile number and an unticked box with the wording carriers expect. Only people who tick it are opted in.
+- **Your website:** send `phone`, `sms_consent: true` and `sms_consent_source` to `/api/v1/identify` (see [API.md](API.md)) when someone ticks your own box.
+- **Import:** map a column to **Mobile number**. Tick the consent box only if every person in the file gave written agreement to marketing texts; an "agreed to texts" column decides row by row.
+- **By hand:** on a person's page, add the number, then **They agreed…** if they did.
+
+Consent belongs to one number. If a person's number changes, the new number starts with no consent.
+
+## Opt-outs
+
+- A reply of STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, OPTOUT or REVOKE opts the person out of all texts from that brand, and cancels any that are waiting.
+- START, UNSTOP, YES or SUBSCRIBE opts them back in, but only if they had opted out. Nobody else can undo a STOP: not a form, not an import, not you.
+- If a carrier refuses a number (opted out at the carrier, a landline, not a real number), the app opts it out so it is never tried again.
+- Opting out of texts does not unsubscribe someone from email, or the reverse.
+- Twilio answers HELP itself.
+
+Any other reply is recorded on the person's page as **Replied by Text**. You can start an automation from that event.
+
+## What it costs
+
+Twilio bills per part. A text of up to 160 plain characters is one part; longer texts are split into parts of 153. One emoji or special character drops the limits to 70 and 67. The editor shows the count as you type. Check Twilio's current prices; the app does not know them.
+
+## Limits today
+
+- Every person needs an email address. A contact with only a phone number cannot be added yet.
+- Links in texts are not shortened or tracked.
+- No pictures (MMS).
+- Quiet hours use the brand's time zone, not each person's.
+- Twilio is the only texting service.

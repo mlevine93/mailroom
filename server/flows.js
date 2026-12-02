@@ -5,6 +5,7 @@ import { evaluate, cleanRules } from './rules.js';
 import { enqueue, hasExited } from './sender.js';
 import { rand } from './crypto.js';
 import { cleanBlocks } from './render.js';
+import { cleanSmsBody } from './sms.js';
 
 const UNIT = { minutes: 60e3, hours: 3600e3, days: 86400e3, weeks: 604800e3 };
 
@@ -29,6 +30,15 @@ export function walkSteps(steps, fn) {
   }
 }
 
+// Which channels an automation uses, and whether a person can get marketing on at least one of them.
+export function flowChannels(steps) {
+  const set = new Set();
+  walkSteps(steps, (s) => { if (s.type === 'email') set.add('email'); else if (s.type === 'sms') set.add('sms'); });
+  return set;
+}
+export const canReceive = (profile, channels) =>
+  (channels.has('email') && profile.status === 'subscribed') || (channels.has('sms') && profile.sms_status === 'subscribed' && !!profile.phone);
+
 // A per-email reply-to address: kept only when it looks like one address, so it can never add headers.
 export const cleanReplyTo = (v) => { const e = String(v || '').trim().toLowerCase().slice(0, 254); return /^[^\s@<>",;]+@[^\s@<>",;]+\.[a-z]{2,}$/.test(e) ? e : ''; };
 
@@ -44,6 +54,7 @@ export function cleanSteps(steps, depth = 0, seen = new Set()) {
     if (s?.type === 'split') {
       return { id, type: 'split', label: String(s.label || '').slice(0, 120), rules: cleanRules(s.rules), yes: cleanSteps(s.yes, depth + 1, seen), no: cleanSteps(s.no, depth + 1, seen) };
     }
+    if (s?.type === 'sms') return { id, type: 'sms', name: String(s.name || '').slice(0, 120), body: cleanSmsBody(s.body) };
     return {
       id, type: 'email', name: String(s?.name || '').slice(0, 120), from_name: String(s?.from_name || '').replace(/["\r\n<>]/g, '').trim().slice(0, 120),
       reply_to: cleanReplyTo(s?.reply_to),
@@ -74,11 +85,11 @@ export function triggerFlows(app, brandId, profileId, trig) {
     const ctx = { event: trig.props || {} };
     if (t.filter && !evaluate(app, profile, t.filter, ctx)) continue;
     // Marketing automations only take in people who can receive marketing, so a "once" run is never used up on someone it cannot email.
-    if (f.kind === 'marketing' && profile.status !== 'subscribed') continue;
+    const steps = parse(f.steps, []);
+    if (f.kind === 'marketing' && !canReceive(profile, flowChannels(steps))) continue;
     // once: one trip ever. one_at_a_time: again only after the last trip ended. always: every trigger gets its own trip.
     if (f.reentry === 'once' && app.db.get('SELECT 1 AS x FROM flow_runs WHERE flow_id = ? AND profile_id = ?', f.id, profileId)) continue;
     if (f.reentry !== 'always' && app.db.get(`SELECT 1 AS x FROM flow_runs WHERE flow_id = ? AND profile_id = ? AND status = 'active'`, f.id, profileId)) continue;
-    const steps = parse(f.steps, []);
     if (!steps.length) continue;
     const now = app.now();
     // Remember the newest event at the start, so "stop when they do X" only counts things that happen afterwards.
@@ -101,13 +112,14 @@ function advance(app, run) {
   if (!flow || !profile) return finish('exited', 'flow or person no longer exists');
   const steps = parse(flow.steps, []);
   const ctx = parse(run.context, {});
+  const channels = flowChannels(steps);
   let stepId = run.step_id;
   for (let guard = 0; guard < 200; guard++) {
     if (!stepId) return finish('done');
     if (flow.exit_event && hasExited(app, flow, run)) {
       return finish('exited', `did "${flow.exit_event}"`);
     }
-    if (flow.kind === 'marketing' && ['unsubscribed', 'bounced', 'complained'].includes(profile.status)) return finish('exited', profile.status);
+    if (flow.kind === 'marketing' && !canReceive(profile, channels)) return finish('exited', ['unsubscribed', 'bounced', 'complained'].includes(profile.status) ? profile.status : 'can no longer be reached');
     const found = findStep(steps, stepId);
     if (!found) return finish('exited', 'step was removed from the flow');
     const { step, next } = found;
@@ -119,6 +131,9 @@ function advance(app, run) {
     }
     if (step.type === 'email') {
       enqueue(app, { brand_id: flow.brand_id, profile_id: profile.id, kind: 'flow', flow_id: flow.id, step_id: step.id, run_id: run.id, to_email: profile.email });
+      stepId = next;
+    } else if (step.type === 'sms') {
+      enqueue(app, { brand_id: flow.brand_id, profile_id: profile.id, kind: 'flow', channel: 'sms', flow_id: flow.id, step_id: step.id, run_id: run.id, to_email: profile.email, to_phone: profile.phone });
       stepId = next;
     } else if (step.type === 'split') {
       const branch = evaluate(app, profile, step.rules, ctx) ? step.yes : step.no;

@@ -17,10 +17,10 @@ Built in phases so each one can be checked before the next starts. Status words:
 | Unsubscribe page, one-click header, suppression on bounce/complaint | Done | http test; consent test |
 | Open and click tracking with signed redirect | Done | http test (tampered redirect refused) |
 | Test mode and go-live guard | Done | "a brand in test mode never calls the sending service"; guard checked through the API |
-| Sending: Resend, SMTP | Built | SMTP client tested against a local socket. Resend adapter reached the real service and handled a refusal. Neither has delivered a real email yet |
+| Sending: Resend, SMTP | Resend: real test emails delivered 2026-12-01 (SPF, DKIM and DMARC passed at Gmail). SMTP: built | SMTP client tested against a local socket only. No full campaign to a real list yet |
 | Hosted sign-up forms | Done | http test |
-| Resend bounce/complaint webhook | Built, untested against real webhooks | signature check follows the Svix scheme; needs a live endpoint to confirm |
-| SPF / DKIM / DMARC checker | Built, not yet run against a real domain | |
+| Resend bounce/complaint webhook | Confirmed with a real "delivered" event 2026-12-01 | a real bounce and a real complaint have not been seen yet |
+| SPF / DKIM / DMARC checker | Run against a real domain 2026-12-01 | all three found |
 | Safety rules from the 2026-11-30 code review (no blind retries, held mail on pause, test runs stay test runs, form cannot undo an unsubscribe, setup code on public servers) | Done | `test/safety.test.js` |
 
 ## Phase 2: first real brand
@@ -31,23 +31,39 @@ Built in phases so each one can be checked before the next starts. Status words:
 - Point the site's event calls at Own Your Email, go live, switch the old tool off.
 - Confirm real delivery, a real unsubscribe, a real bounce.
 
+## Phase 2b: text messages and hardening (0.2, 2026-12-02)
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Text campaigns and automation steps (Twilio) | Built. Never run against real Twilio | `test/sms.test.js` uses a stand-in service |
+| Separate consent per phone number, STOP / START, carrier-refused numbers | Done | `test/sms.test.js` |
+| Daytime-only marketing texts in the brand's time zone | Done | `test/sms.test.js` |
+| Confirmed sign-up (double opt-in) for forms, per-form hourly cap | Done | `test/hardening.test.js` |
+| Image upload | Done | `test/hardening.test.js` |
+| Rate limits that cannot be dodged with a forged address or a trailing slash; per-account sign-in lock | Done | `test/hardening.test.js` |
+| Backup and owner password reset commands | Done | run by hand 2026-12-02 |
+| Clean shutdown, downgrade guard, lost-key guard | Done | `test/hardening.test.js` |
+
 ## Phase 3: parity items people expect
 
 | Capability | Status | Note |
 |---|---|---|
-| Double opt-in for forms | Next | |
+| Double opt-in for forms | Done 2026-12-02 | |
+| Text-only contacts (a phone number with no email address) | Next | every person needs an email address today |
+| Click tracking and short links in texts | Later | |
+| MMS (pictures in texts) | Later | |
 | Date-based triggers (birthday, renewal) without the site sending an event | Next | today the site sends the event on the day |
 | "Wait until" a time of day or weekday | Next | |
 | Revenue attributed to emails | Next | events already carry a value |
 | A/B subject tests | Later | |
 | Amazon SES, Postmark, Mailgun adapters | Later | adapter interface is one function |
 | Importer that reads another tool's API directly | Later | CSV works today |
-| Drag-and-drop block reordering, image upload | Later | images are linked by URL today |
+| Drag-and-drop block reordering | Later | blocks move with up and down buttons today |
 | More than one sign-in, roles | Done 2026-12-01 | owner + members, per-brand access, invite and new-password links (`test/safety.test.js`) |
 | Message retention / pruning | Later | every sent email's HTML is kept |
 | SMS, push, on-site popups, product feeds | Out of scope | email only |
 
-## Phase 4: open source release
+## Phase 4: public source release
 
 | Item | Status |
 |---|---|
@@ -58,7 +74,7 @@ Built in phases so each one can be checked before the next starts. Status words:
 | Dockerfile | Done 2026-12-01. Built and started in CI, not yet run on a real server |
 | One-click "Deploy on Railway" template | Done 2026-12-01. Test deploy came up with storage, address and a generated setup code |
 | Screenshots in the README | Done 2026-12-01, from a demo with made-up sample businesses |
-| Name check | Next |
+| Name | Own Your Email, chosen 2026-12-02. Web search only; no trademark search yet |
 | Brevo HTTPS adapter (a free option that works on Railway Hobby) | Later |
 
 ## Email editor upgrade (done 2026-12-01)

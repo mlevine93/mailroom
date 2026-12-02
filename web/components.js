@@ -15,6 +15,21 @@ const BLOCKS = {
 const ALIGN = [['left', 'Left'], ['center', 'Center'], ['right', 'Right']];
 const ptToPx = (pt) => Math.round(pt * 4 / 3 * 10) / 10;
 
+// "Upload" button: sends one picture to this app, which keeps it and hands back its public address.
+export function uploadButton(onUrl, label = 'Upload…') {
+  const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp', style: { display: 'none' }, onchange: act(async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    if (f.size > 1.4 * 1024 * 1024) throw new Error('That image is over 1.4 MB. Make it smaller first (about 1200 pixels wide is plenty for email).');
+    const data = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error('That file could not be read.')); r.readAsDataURL(f); });
+    const r = await api('POST', B('/uploads'), { name: f.name, data });
+    onUrl(r.url);
+    toast(r.local ? 'Uploaded. This copy runs on your own computer, so the picture only shows for you until the app is online.' : 'Uploaded.');
+  }) });
+  return h('span', {}, file, h('button', { type: 'button', class: 'btn small', onclick: () => file.click() }, label));
+}
+
 // Signatures are read once per brand and page load; Settings clears this after any change.
 let sigCache = null;
 export const loadSignatures = () => {
@@ -221,11 +236,11 @@ export function emailEditor(content, opts = {}) {
       case 'button': return [h('div', { class: 'grid cols-2' }, field('Button text', remember(input(b.label, set(b, 'label')))), field('Goes to', remember(input(b.url, set(b, 'url'), { placeholder: 'https://' })))),
         h('div', { class: 'row', style: { marginTop: '8px', alignItems: 'flex-end' } }, field('Position', select(ALIGN, b.align || 'left', set(b, 'align'), { class: 'inline' })),
           colorPick(b, 'color', 'Button color', theme().primary || '#1f6feb'), colorPick(b, 'text_color', 'Text color', theme().button_text || '#ffffff'))];
-      case 'image': return [field('Image link', input(b.src, set(b, 'src'), { placeholder: 'https://…/photo.jpg' }), 'Must be an https:// link to an image that is already online.'),
+      case 'image': { const src = input(b.src, set(b, 'src'), { placeholder: 'https://…/photo.jpg' }); return [h('div', { class: 'row', style: { alignItems: 'flex-end' } }, h('div', { class: 'grow' }, field('Image', src, 'Upload a picture from your computer, or paste a link to one that is already online.')), uploadButton((url) => { src.value = url; set(b, 'src')(url); })),
         h('div', { class: 'grid cols-2' }, field('Describe the image', input(b.alt, set(b, 'alt')), 'Read aloud by screen readers and shown if the image is blocked.'), field('Clicking it goes to (optional)', input(b.href, set(b, 'href')))),
         h('div', { class: 'row', style: { marginTop: '8px' } },
           field('Width in pixels', input(b.width || 536, (v) => set(b, 'width')(Math.max(40, Math.min(536, Number(v) || 536))), { type: 'number', min: 40, max: 536, class: 'inline', style: 'width:110px' }), '536 is the full width.'),
-          field('Position', select(ALIGN, b.align || 'center', set(b, 'align'), { class: 'inline' })))];
+          field('Position', select(ALIGN, b.align || 'center', set(b, 'align'), { class: 'inline' })))]; }
       case 'divider': return [colorPick(b, 'color', 'Line color', '#e5e7eb')];
       case 'spacer': return [field('Height in pixels', input(b.size, (v) => set(b, 'size')(Number(v) || 24), { type: 'number', min: 4, max: 120, class: 'inline', style: 'width:100px' }))];
       case 'signature': {
@@ -359,4 +374,52 @@ export function rulesBuilder(rules, { lists = [], eventNames = [], allowEvent = 
   }
   draw();
   return wrap;
+}
+
+// The box for writing a text message: live count, personal details, a phone-style preview and a test send.
+// opts: { marketing, onChange(body), eventFields() }
+export function smsEditor(body, opts = {}) {
+  let value = body || '';
+  const marketing = opts.marketing !== false;
+  const box = textarea(value, (x) => { value = x; opts.onChange?.(value); refresh(); }, { rows: 5, maxlength: 1200, 'aria-label': 'Text message', placeholder: 'Hi {{ first_name|default:"there" }}, …' });
+  const bubble = h('div', { class: 'sms-bubble' }, '');
+  const count = h('small', { 'aria-live': 'polite' }, '');
+  let t; let propNames = null;
+  const refresh = () => { clearTimeout(t); t = setTimeout(async () => {
+    try {
+      const r = await api('POST', B('/sms-preview'), { body: value, marketing });
+      bubble.textContent = r.text || 'Your text shows here as you write it.';
+      fill(count, r.text ? `${r.chars} characters, sent as ${r.segments} text${r.segments === 1 ? '' : 's'}.` : '',
+        r.segments > 1 ? ' Carriers bill each part, so shorter costs less.' : '', r.unicode ? ' An emoji or special character lowers the limit to 70 per part.' : '');
+    } catch (e) { count.textContent = e.message; }
+  }, 250); };
+  refresh();
+  const put = (tag) => { const s0 = box.selectionStart ?? box.value.length; box.value = box.value.slice(0, s0) + tag + box.value.slice(box.selectionEnd ?? s0); box.dispatchEvent(new Event('input', { bubbles: true })); box.focus(); box.selectionStart = box.selectionEnd = s0 + tag.length; };
+  const insert = async (e) => {
+    const anchor = e.currentTarget;
+    if (!propNames) propNames = (await api('GET', B('/prop-names')).catch(() => ({ names: [] }))).names;
+    const item = (label, tag) => ({ label, onclick: () => put(tag) });
+    menu(anchor, [item('First name (or "there")', '{{ first_name|default:"there" }}'), item('Brand name', '{{ brand.name }}'), item('Website', '{{ brand.website }}'),
+      ...(propNames.length ? ['-', { label: 'Your custom details' }, ...propNames.slice(0, 30).map((n) => item(n, `{{ props.${n} }}`))] : []),
+      ...(opts.eventFields?.().length ? ['-', { label: 'From the event that started this' }, ...opts.eventFields().map((n) => item(n, `{{ event.${n} }}`))] : [])]);
+  };
+  const test = () => {
+    let to = '';
+    const m = modal({
+      title: 'Send a test text',
+      body: h('div', { class: 'stack' }, field('Mobile number', input('', (x) => { to = x; }, { type: 'tel', autocomplete: 'tel', placeholder: '(555) 555-0142' }), state.brand.sms_provider === 'none' ? 'No texting service is connected yet, so the test is written to the Outbox instead of being sent.' : 'A real text is sent to this number, with sample details filled in.')),
+      actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: act(async () => {
+        const r = await api('POST', B('/test-sms'), { body: value, to, marketing });
+        m.close();
+        if (r.message.status === 'sent') toast('Test text sent.'); else if (r.message.status === 'dry') toast('Written to the Outbox (nothing was sent).'); else toast(r.message.reason || 'The test could not be sent.', true);
+      }) }, 'Send test')],
+    });
+  };
+  const el = h('div', { class: 'grid cols-2 sms-editor' },
+    h('div', { class: 'stack', style: { gap: '8px' } }, box,
+      h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: insert }, 'Insert a personal detail'), h('button', { class: 'btn small', type: 'button', onclick: test }, icon('send'), 'Send a test'), h('div', { class: 'grow' })),
+      count,
+      marketing ? h('small', {}, 'Your brand name and "Reply STOP to opt out" are added for you when the text does not already say them.') : null),
+    h('div', { class: 'sms-phone', 'aria-label': 'Preview' }, bubble));
+  return { el, get: () => value };
 }

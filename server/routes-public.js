@@ -1,9 +1,13 @@
 // Endpoints that the outside world reaches: your website's API calls, sign-up forms, tracking links, unsubscribe, provider webhooks.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fail, sendHtml, sendJson } from './http.js';
+import { enqueue } from './sender.js';
 import { parse } from './db.js';
 import { sha } from './crypto.js';
-import { upsertProfile, addToList, trackEvent, unsubscribe, resubscribe, suppress } from './audience.js';
+import { upsertProfile, addToList, trackEvent, unsubscribe, resubscribe, suppress, smsUnsubscribe, smsResubscribe, profilesByPhone, smsOptOutNumber, normEmail } from './audience.js';
+import { smsSettings, twilioSignatureOk, isStop, isStart, isHelp, normPhone, DEAD_NUMBER_CODES } from './sms.js';
 import { esc, themeOf } from './render.js';
 
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
@@ -42,9 +46,12 @@ export function publicRoutes(r, app) {
     const brand = keyBrand(req);
     return db.tx(() => {
       const ids = listIds(brand, body.lists);
-      const { profile, created } = upsertProfile(app, brand.id, body, { consent: body.consent === true, resubscribe: body.resubscribe === true, source: String(body.consent_source || 'api') });
+      const { profile, created } = upsertProfile(app, brand.id, body, {
+        consent: body.consent === true, resubscribe: body.resubscribe === true, source: String(body.consent_source || 'api'),
+        sms_consent: body.sms_consent === true, sms_source: String(body.sms_consent_source || body.consent_source || 'api'), country: smsSettings(brand).country,
+      });
       for (const id of ids) addToList(app, brand.id, id, profile.id, { source: 'api' });
-      return { ok: true, created, id: profile.id, status: profile.status };
+      return { ok: true, created, id: profile.id, status: profile.status, sms_status: profile.sms_status };
     });
   }, { public: true, limit: [600, 60e3] });
 
@@ -53,7 +60,8 @@ export function publicRoutes(r, app) {
     const brand = keyBrand(req);
     return db.tx(() => {
       const { profile } = upsertProfile(app, brand.id, { email: body.email, ...(body.profile && typeof body.profile === 'object' ? body.profile : {}) }, {});
-      const ts = body.time == null ? null : typeof body.time === 'number' ? body.time : Date.parse(String(body.time));
+      let ts = body.time == null ? null : typeof body.time === 'number' ? body.time : Date.parse(String(body.time));
+      if (typeof ts === 'number' && ts > 0 && ts < 1e11) ts *= 1000;
       const res = trackEvent(app, brand.id, profile.id, { name: body.event, props: body.props, value: body.value, ts, dedupe_key: body.dedupe_key });
       return { ok: true, recorded: res.recorded };
     });
@@ -73,14 +81,55 @@ export function publicRoutes(r, app) {
   // ---- sign-up forms ----
   const formByToken = (token) => db.get('SELECT * FROM forms WHERE token = ?', token) || fail(404, 'This form no longer exists.');
   r.options('/api/v1/forms/:token', ({ res }) => { res.writeHead(204, CORS); res.end(); return null; }, { public: true });
+  // Each form takes a limited number of sign-ups an hour, so a script cannot use it to flood strangers with welcome mail.
+  const formHits = new Map();
+  const formRoom = (id) => {
+    const now = app.now(); let w = formHits.get(id);
+    if (!w || now - w.start > 3600e3) { w = { start: now, n: 0 }; formHits.set(id, w); }
+    return ++w.n <= 300;
+  };
+  const confirmSig = (profileId, formId) => app.secrets.sign(`confirm|${profileId}|${formId}`);
   r.post('/api/v1/forms/:token', ({ params, body, res }) => {
     const f = formByToken(params.token);
     const cfg = parse(f.config, {});
+    if (!body.website && !formRoom(f.id)) { sendJson(res, 429, { error: 'This form is very busy right now. Please try again in an hour.' }, CORS); return null; }
+    if (!body.website && cfg.double_optin) {
+      // Confirmed sign-up: nobody is subscribed until they press the button in an email sent to that address.
+      try {
+        db.tx(() => {
+          const brand = db.get('SELECT * FROM brands WHERE id = ?', f.brand_id);
+          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: body.first_name }, {});
+          // Already on this list: nothing to do. Subscribed but not on this list: they still confirm, or anyone could sign them up for it.
+          if (db.get('SELECT 1 AS x FROM list_members WHERE list_id = ? AND profile_id = ?', f.list_id, profile.id)) return;
+          if (['unsubscribed', 'bounced', 'complained'].includes(profile.status)) return; // they can use the link on the unsubscribe page
+          if (db.get(`SELECT 1 AS x FROM messages WHERE profile_id = ? AND kind = 'confirm' AND created_at > ?`, profile.id, app.now() - 3600e3)) return; // one confirmation email an hour at most
+          const link = `${app.cfg.publicUrl}/c/${profile.token}/${f.id}?s=${confirmSig(profile.id, f.id)}`;
+          const t = themeOf(brand);
+          enqueue(app, {
+            brand_id: brand.id, profile_id: profile.id, kind: 'confirm', to_email: profile.email, subject: `Please confirm: ${brand.name}`,
+            text: `One more step: confirm that you want email from ${brand.name}.\n\n${link}\n\nIf you did not ask for this, ignore this email and nothing happens.`,
+            html: `<div style="font-family:${t.font};color:${t.text};max-width:520px;margin:0 auto;padding:28px 20px;line-height:1.55"><h1 style="font-size:20px;margin:0 0 12px">One more step</h1><p style="margin:0 0 18px">Confirm that you want email from ${esc(brand.name)}.</p><p style="margin:0 0 22px"><a href="${esc(link)}" style="display:inline-block;background:${t.primary};color:${t.button_text};text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:${Math.min(t.radius, 24)}px">Yes, sign me up</a></p><p style="font-size:13px;color:${t.muted};margin:0">If you did not ask for this, ignore this email and nothing happens.${brand.postal_address ? '<br>' + esc(brand.postal_address) : ''}</p></div>`,
+          });
+        });
+      } catch (e) {
+        if (e.status === 400) { sendJson(res, 400, { error: e.message }, CORS); return null; }
+        throw e;
+      }
+      sendJson(res, 200, { ok: true, message: 'Almost done. Check your inbox and press the button in the email we just sent.' }, CORS);
+      return null;
+    }
     // The hidden "website" field is a trap for bots. Real people never fill it in.
     if (!body.website) {
       try {
         db.tx(() => {
-          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: body.first_name }, { consent: true, source: `form: ${f.name}` });
+          const brand = db.get('SELECT sms_settings FROM brands WHERE id = ?', f.brand_id);
+          // The mobile number and the "text me" tick box are both optional; texts need the box ticked.
+          let phone = cfg.ask_phone ? String(body.phone || '').trim() : '';
+          // Anyone can type any email here, so a form may add a number to a new person but never replace one already on file.
+          const known = db.get('SELECT phone FROM profiles WHERE brand_id = ? AND email = ?', f.brand_id, normEmail(body.email));
+          if (known) phone = '';
+          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: body.first_name, phone },
+            { consent: true, source: `form: ${f.name}`, sms_consent: !!phone && (body.sms_ok === 'on' || body.sms_ok === true), sms_source: `form: ${f.name}`, country: smsSettings(brand).country });
           addToList(app, f.brand_id, f.list_id, profile.id, { source: `form: ${f.name}` });
         });
       } catch (e) {
@@ -92,6 +141,43 @@ export function publicRoutes(r, app) {
     return null;
   }, { public: true, limit: [12, 60e3] });
 
+  // The link in a "please confirm" email. A button, not an instant yes, so mail scanners that open links do not confirm for people.
+  const confirmTarget = (params, query) => {
+    const p = db.get('SELECT * FROM profiles WHERE token = ?', params.token);
+    const f = p && db.get('SELECT * FROM forms WHERE id = ? AND brand_id = ?', Number(params.form) || 0, p.brand_id);
+    if (!p || !f || !app.secrets.verify(`confirm|${p.id}|${f.id}`, query.get('s'))) return null;
+    return { p, f, brand: db.get('SELECT * FROM brands WHERE id = ?', p.brand_id) };
+  };
+  r.get('/c/:token/:form', ({ params, query, res }) => {
+    const t = confirmTarget(params, query);
+    sendHtml(res, t ? 200 : 404, t
+      ? page(t.brand, 'Confirm', `<h1>Get email from ${esc(t.brand.name)}?</h1><p>${esc(t.p.email)} will be added to the list.</p><form method="post"><button>Yes, sign me up</button></form>`)
+      : page(null, 'Confirm', '<h1>This link has expired</h1><p>Sign up again to get a new one.</p>'));
+    return null;
+  }, { public: true, limit: [60, 60e3] });
+  r.post('/c/:token/:form', ({ params, query, res }) => {
+    const t = confirmTarget(params, query) || fail(404, 'This link has expired.');
+    db.tx(() => {
+      const { profile } = upsertProfile(app, t.brand.id, { email: t.p.email }, { consent: true, source: `form: ${t.f.name} (confirmed by email)` });
+      addToList(app, t.brand.id, t.f.list_id, profile.id, { source: `form: ${t.f.name}` });
+    });
+    sendHtml(res, 200, page(t.brand, 'Confirmed', `<h1>You are on the list</h1><p>${esc(parse(t.f.config, {}).success || 'Thanks for confirming.')}</p>`));
+    return null;
+  }, { public: true, limit: [60, 60e3] });
+
+  // ---- images uploaded in the editor ----
+  r.get('/i/:file', ({ params, res }) => {
+    const name = String(params.file);
+    const type = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }[name.split('.').pop()];
+    if (!app.cfg.dataDir || !type || !/^[\w-]{16,40}\.(png|jpg|gif|webp)$/.test(name)) fail(404, 'Not found.');
+    const file = path.join(app.cfg.dataDir, 'uploads', name);
+    let data;
+    try { data = fs.readFileSync(file); } catch { fail(404, 'Not found.'); }
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Security-Policy': "default-src 'none'", 'Cross-Origin-Resource-Policy': 'cross-origin' });
+    res.end(data);
+    return null;
+  }, { public: true, limit: [3000, 60e3] });
+
   r.get('/f/:token', ({ params, res }) => {
     const f = formByToken(params.token);
     const brand = db.get('SELECT * FROM brands WHERE id = ?', f.brand_id);
@@ -101,6 +187,8 @@ export function publicRoutes(r, app) {
 <form id="f" novalidate>
 ${c.ask_name ? '<label for="n">First name</label><input id="n" name="first_name" autocomplete="given-name">' : ''}
 <label for="e">Email</label><input id="e" name="email" type="email" autocomplete="email" required>
+${c.ask_phone ? `<label for="p">Mobile number (optional)</label><input id="p" name="phone" type="tel" autocomplete="tel">
+<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:0 0 12px"><input type="checkbox" name="sms_ok" style="width:auto;margin:3px 0 0"><span>${esc(c.sms_consent_text || `Yes, ${brand.name} may send me marketing texts at this number, including automated ones. Consent is not a condition of purchase. Message and data rates may apply. Message frequency varies. Reply STOP to opt out, HELP for help.`)}</span></label>` : ''}
 <div class="hp" aria-hidden="true"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div>
 <p id="err" role="alert" style="color:#b42318;display:none"></p>
 <button type="submit">${esc(c.button || 'Sign up')}</button>
@@ -185,6 +273,57 @@ catch(x){err.textContent=x.message;err.style.display='block';b.disabled=false;}}
     return null;
   }, { public: true, limit: [60, 60e3] });
 
+  // ---- Twilio webhooks: replies (STOP, START, HELP, anything else) and delivery reports ----
+  const xml = (res, inner = '') => { res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' }); res.end(`<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`); return null; };
+  r.post('/hooks/twilio/:key', ({ req, params, body, res }) => {
+    const brand = db.get('SELECT * FROM brands WHERE public_key = ?', params.key) || fail(404, 'Unknown endpoint.');
+    const cfg = app.secrets.decrypt(brand.sms_config);
+    if (brand.sms_provider !== 'twilio' || !cfg.auth_token) fail(400, 'Texting is not set up for this brand.');
+    const fields = Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)]));
+    if (!twilioSignatureOk(cfg.auth_token, `${app.cfg.publicUrl}/hooks/twilio/${params.key}`, fields, req.headers['x-twilio-signature'])) fail(401, 'Bad webhook signature.');
+    if (cfg.account_sid && fields.AccountSid && fields.AccountSid !== cfg.account_sid) fail(401, 'Wrong account.');
+
+    // A delivery report for a text we sent.
+    if (fields.MessageStatus && !fields.Body) {
+      const msg = fields.MessageSid ? db.get(`SELECT * FROM messages WHERE provider_id = ? AND brand_id = ? AND channel = 'sms'`, fields.MessageSid, brand.id) : null;
+      if (!msg) return xml(res);
+      const status = fields.MessageStatus.toLowerCase();
+      const seen = (type) => !!db.get('SELECT 1 AS x FROM message_events WHERE message_id = ? AND type = ?', msg.id, type);
+      if (status === 'delivered' && !seen('delivered')) db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,'delivered',?)`, msg.id, brand.id, app.now());
+      if ((status === 'undelivered' || status === 'failed') && !seen('undelivered')) {
+        const code = Number(fields.ErrorCode) || 0;
+        db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,'undelivered',?)`, msg.id, brand.id, app.now());
+        db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ? AND status = 'sent'`, `not delivered${code ? ' (carrier code ' + code + ')' : ''}`, msg.id);
+        const p = msg.profile_id ? db.get('SELECT * FROM profiles WHERE id = ?', msg.profile_id) : null;
+        if (p && DEAD_NUMBER_CODES.includes(code) && p.phone === msg.to_phone) smsUnsubscribe(app, p, 'the carrier refused this number');
+      }
+      return xml(res);
+    }
+
+    // A reply from a person.
+    const from = normPhone(fields.From, smsSettings(brand).country);
+    const people = profilesByPhone(app, brand.id, from);
+    const text = String(fields.Body || '').slice(0, 1600);
+    // The same reply can be delivered twice; the message id makes it count once.
+    const key = (p) => (fields.MessageSid ? `sms-in:${fields.MessageSid}:${p.id}` : null);
+    // A message Twilio delivers twice must count once: a late repeat of an old START must not undo a newer STOP.
+    // Twilio also says how it classified the reply (it knows other languages and any custom keywords set in its console).
+    const kind = String(fields.OptOutType || '').toUpperCase();
+    const stop = kind === 'STOP' || isStop(text);
+    const start = !stop && (kind === 'START' || isStart(text));
+    const help = !stop && !start && (kind === 'HELP' || isHelp(text));
+    // The message id and what it changes are saved together: if anything fails, Twilio's retry is handled from scratch.
+    db.tx(() => {
+      if (fields.MessageSid && !Number(db.run('INSERT OR IGNORE INTO sms_inbound(brand_id, sid, ts) VALUES(?,?,?)', brand.id, fields.MessageSid.slice(0, 64), app.now()).changes)) return;
+      if (stop) { smsOptOutNumber(app, brand.id, from); for (const p of people) smsUnsubscribe(app, p, 'replied STOP'); return; }
+      if (start) { db.run('DELETE FROM sms_optouts WHERE brand_id = ? AND phone = ?', brand.id, from); for (const p of people) smsResubscribe(app, p, 'replied START'); return; }
+      // Twilio answers HELP itself (its built-in opt-out handling), so replying here would send the person two messages.
+      if (help) return;
+      for (const p of people) trackEvent(app, brand.id, p.id, { name: 'Replied by Text', props: { text: text.slice(0, 500) }, dedupe_key: key(p) });
+    });
+    return xml(res);
+  }, { public: true, limit: [1200, 60e3] });
+
   // ---- Resend webhooks: bounces and spam complaints ----
   // Signed with the Svix scheme: HMAC-SHA256 over "<id>.<timestamp>.<body>" using the endpoint's signing secret.
   r.post('/hooks/resend/:key', ({ req, params, body }) => {
@@ -203,6 +342,7 @@ catch(x){err.textContent=x.message;err.style.display='block';b.disabled=false;}}
     if (!ok) fail(401, 'Bad webhook signature.');
     const d = body.data || {};
     let msg = d.email_id ? db.get('SELECT * FROM messages WHERE provider_id = ? AND brand_id = ?', String(d.email_id), brand.id) : null;
+    if (!msg && d.email_id && db.get('SELECT 1 AS x FROM messages WHERE provider_id = ? AND brand_id != ?', String(d.email_id), brand.id)) return { ok: true, ignored: true };
     if (!msg) {
       // The report can arrive a moment before we have stored the service's id. Fall back to a recent email from this brand to that address.
       const addr = String(Array.isArray(d.to) ? d.to[0] : d.to || '').trim().toLowerCase();

@@ -1,7 +1,8 @@
 // People, lists, events and consent. Every function is scoped to one brand.
 import { rand } from './crypto.js';
 import { parse } from './db.js';
-import { triggerFlows } from './flows.js';
+import { triggerFlows, flowChannels, canReceive } from './flows.js';
+import { normPhone } from './sms.js';
 
 export const normEmail = (e) => String(e || '').trim().toLowerCase();
 export const validEmail = (e) => e.length <= 254 && /^[^\s@<>(),;:"\\]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(e);
@@ -26,21 +27,40 @@ export const isSuppressed = (app, brandId, email) => !!app.db.get('SELECT 1 AS x
 
 // Create or update a person. consent: true means they asked for marketing email just now (form, checkout tick box).
 // resubscribe: true only when the person themself opted back in.
-export function upsertProfile(app, brandId, data, { consent = false, source = '', resubscribe = false, status = null } = {}) {
+// Work out the phone number and text-message consent to store. Consent belongs to one number: a new number starts without it.
+// sms_consent: true means the person asked for texts just now, on a form that said so.
+export const smsOptedOut = (app, brandId, phone) => !!phone && !!app.db.get('SELECT 1 AS x FROM sms_optouts WHERE brand_id = ? AND phone = ?', brandId, phone);
+
+function smsState(app, brandId, existing, data, { sms_consent = false, sms_source = '', country = '1', now }) {
+  const given = data.phone != null && String(data.phone).trim() !== '';
+  const phone = given ? normPhone(data.phone, country) : existing?.phone || '';
+  if (given && !phone) throw Object.assign(new Error('That mobile number does not look right. Use the full number with area code.'), { status: 400 });
+  let status = existing?.sms_status || 'none';
+  let src = existing?.sms_consent_source || ''; let at = existing?.sms_consent_at ?? null;
+  if (existing && phone !== existing.phone) { status = 'none'; src = ''; at = null; }
+  // Agreement names one number, so it only counts when that number came with it; it never attaches to a number already on file.
+  if (sms_consent && given && phone && status === 'none') { status = 'subscribed'; src = String(sms_source || 'api').slice(0, 200); at = now; }
+  // A STOP from this number stands whoever's record it sits on. Only the person texting START undoes it, never a form or an import.
+  if (smsOptedOut(app, brandId, phone)) { status = 'unsubscribed'; }
+  return { phone, status, src, at };
+}
+
+export function upsertProfile(app, brandId, data, { consent = false, source = '', resubscribe = false, status = null, sms_consent = false, sms_source = '', country = '1' } = {}) {
   const email = normEmail(data.email);
   if (!validEmail(email)) throw Object.assign(new Error('That email address does not look right.'), { status: 400 });
   const now = app.now();
   const existing = app.db.get('SELECT * FROM profiles WHERE brand_id = ? AND email = ?', brandId, email);
   const suppressed = isSuppressed(app, brandId, email);
+  const sms = smsState(app, brandId, existing, data, { sms_consent, sms_source: sms_source || source, country, now });
   if (!existing) {
     let st = status || (consent ? 'subscribed' : 'none');
     if (suppressed && st === 'subscribed') st = 'none';
     const id = app.db.insert(
-      `INSERT INTO profiles(brand_id, email, first_name, last_name, props, status, consent_source, consent_at, token, created_at, updated_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO profiles(brand_id, email, first_name, last_name, props, status, consent_source, consent_at, token, created_at, updated_at, phone, sms_status, sms_consent_source, sms_consent_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       brandId, email, String(data.first_name || '').slice(0, 120), String(data.last_name || '').slice(0, 120),
       JSON.stringify(cleanProps(data.props)), st, st === 'subscribed' ? String(source).slice(0, 200) : '',
-      st === 'subscribed' ? now : null, rand(18), data.created_at || now, now);
+      st === 'subscribed' ? now : null, rand(18), data.created_at || now, now, sms.phone, sms.status, sms.src, sms.at);
     return { profile: getProfile(app, brandId, id), created: true };
   }
   const props = { ...parse(existing.props, {}), ...cleanProps(data.props) };
@@ -55,11 +75,11 @@ export function upsertProfile(app, brandId, data, { consent = false, source = ''
   }
   const gained = st === 'subscribed' && existing.status !== 'subscribed';
   app.db.run(
-    `UPDATE profiles SET first_name = ?, last_name = ?, props = ?, status = ?, consent_source = ?, consent_at = ?, updated_at = ? WHERE id = ?`,
+    `UPDATE profiles SET first_name = ?, last_name = ?, props = ?, status = ?, consent_source = ?, consent_at = ?, updated_at = ?, phone = ?, sms_status = ?, sms_consent_source = ?, sms_consent_at = ? WHERE id = ?`,
     data.first_name != null && data.first_name !== '' ? String(data.first_name).slice(0, 120) : existing.first_name,
     data.last_name != null && data.last_name !== '' ? String(data.last_name).slice(0, 120) : existing.last_name,
     JSON.stringify(props), st, gained ? String(source).slice(0, 200) : existing.consent_source,
-    gained ? now : existing.consent_at, now, existing.id);
+    gained ? now : existing.consent_at, now, sms.phone, sms.status, sms.src, sms.at, existing.id);
   return { profile: getProfile(app, brandId, existing.id), created: false };
 }
 
@@ -90,15 +110,20 @@ export function trackEvent(app, brandId, profileId, { name, props = {}, value = 
 }
 
 // Stop anything still on its way to this person.
-function cancelPending(app, profileId, reason, { marketingOnly }) {
+function cancelPending(app, profileId, reason, { marketingOnly, channel = 'email' }) {
   const now = app.now();
   if (marketingOnly) {
+    // Only this channel's waiting messages are cancelled: opting out of email does not opt someone out of texts, or the reverse.
     app.db.run(
-      `UPDATE messages SET status = 'skipped', reason = ? WHERE profile_id = ? AND status = 'queued'
-         AND (kind = 'campaign' OR (kind = 'flow' AND flow_id IN (SELECT id FROM flows WHERE kind = 'marketing')))`, reason, profileId);
-    app.db.run(
-      `UPDATE flow_runs SET status = 'exited', exit_reason = ?, finished_at = ?, next_at = NULL
-        WHERE profile_id = ? AND status = 'active' AND flow_id IN (SELECT id FROM flows WHERE kind = 'marketing')`, reason, now, profileId);
+      `UPDATE messages SET status = 'skipped', reason = ? WHERE profile_id = ? AND status = 'queued' AND channel = ?
+         AND (kind = 'campaign' OR (kind = 'flow' AND flow_id IN (SELECT id FROM flows WHERE kind = 'marketing')))`, reason, profileId, channel);
+    // They leave a marketing automation only when it has nothing left that they can receive.
+    const person = app.db.get('SELECT * FROM profiles WHERE id = ?', profileId);
+    for (const run of app.db.all(
+      `SELECT r.id, f.steps FROM flow_runs r JOIN flows f ON f.id = r.flow_id WHERE r.profile_id = ? AND r.status = 'active' AND f.kind = 'marketing'`, profileId)) {
+      if (person && canReceive(person, flowChannels(parse(run.steps, [])))) continue;
+      app.db.run(`UPDATE flow_runs SET status = 'exited', exit_reason = ?, finished_at = ?, next_at = NULL WHERE id = ?`, reason, now, run.id);
+    }
   } else {
     app.db.run(`UPDATE messages SET status = 'skipped', reason = ? WHERE profile_id = ? AND status = 'queued'`, reason, profileId);
     app.db.run(`UPDATE flow_runs SET status = 'exited', exit_reason = ?, finished_at = ?, next_at = NULL WHERE profile_id = ? AND status = 'active'`, reason, now, profileId);
@@ -120,6 +145,32 @@ export function resubscribe(app, profile, source = 'resubscribe page') {
   app.db.run(`UPDATE profiles SET status = 'subscribed', consent_source = ?, consent_at = ?, updated_at = ? WHERE id = ?`, source, app.now(), app.now(), profile.id);
   return true;
 }
+
+// ---- text messages ----
+// STOP means stop: no further texts of any kind go to this number from this brand, and waiting ones are cancelled.
+export function smsUnsubscribe(app, profile, source = 'replied STOP') {
+  if (profile.phone) smsOptOutNumber(app, profile.brand_id, profile.phone, source);
+  if (profile.sms_status === 'unsubscribed') return false;
+  app.db.tx(() => {
+    app.db.run(`UPDATE profiles SET sms_status = 'unsubscribed', updated_at = ? WHERE id = ?`, app.now(), profile.id);
+    app.db.run(`UPDATE messages SET status = 'skipped', reason = 'opted out of texts' WHERE profile_id = ? AND status = 'queued' AND channel = 'sms'`, profile.id);
+    cancelPending(app, profile.id, 'opted out of texts', { marketingOnly: true, channel: 'sms' });
+    trackEvent(app, profile.brand_id, profile.id, { name: 'Opted Out of Texts', props: { source } }, { trigger: false });
+  });
+  return true;
+}
+// Only the person can undo their own STOP, by texting START.
+export function smsResubscribe(app, profile, source = 'replied START') {
+  if (profile.sms_status !== 'unsubscribed' || !profile.phone) return false;
+  app.db.run('DELETE FROM sms_optouts WHERE brand_id = ? AND phone = ?', profile.brand_id, profile.phone);
+  app.db.run(`UPDATE profiles SET sms_status = 'subscribed', sms_consent_source = ?, sms_consent_at = ?, updated_at = ? WHERE id = ?`, source, app.now(), app.now(), profile.id);
+  return true;
+}
+// Remember that this number said STOP, whether or not anyone on file has it right now.
+export function smsOptOutNumber(app, brandId, phone, reason = 'replied STOP') {
+  if (phone) app.db.run('INSERT OR IGNORE INTO sms_optouts(brand_id, phone, reason, ts) VALUES(?,?,?,?)', brandId, phone, String(reason).slice(0, 60), app.now());
+}
+export const profilesByPhone = (app, brandId, phone) => (phone ? app.db.all('SELECT * FROM profiles WHERE brand_id = ? AND phone = ?', brandId, phone) : []);
 
 // Hard bounce or spam complaint: never mail this address again from this brand, by any path.
 export function suppress(app, brandId, email, reason) {

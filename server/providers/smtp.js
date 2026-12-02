@@ -4,6 +4,20 @@ import net from 'node:net';
 import tls from 'node:tls';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import dns from 'node:dns';
+
+// Checked at connect time, on the address the name really resolves to, so a public-looking name cannot lead to a private machine.
+const PRIVATE = new net.BlockList();
+for (const [a, n] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['0.0.0.0', 8], ['100.64.0.0', 10]]) PRIVATE.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::1', 128], ['::', 128], ['fc00::', 7], ['fe80::', 10]]) PRIVATE.addSubnet(a, n, 'ipv6');
+// BlockList also applies the IPv4 rules to IPv4 addresses written inside an IPv6 one (::ffff:127.0.0.1, in any spelling).
+const isPrivate = (ip) => { const v = net.isIP(ip); return v === 0 ? true : PRIVATE.check(ip, v === 6 ? 'ipv6' : 'ipv4'); };
+const publicLookup = (allow) => (hostname, options, cb) => dns.lookup(hostname, { ...options, all: true }, (err, list) => {
+  if (err) return cb(err);
+  const bad = list.find((a) => isPrivate(a.address));
+  if (bad && !allow) return cb(Object.assign(new Error('That mail server name leads to a private or local address, which is not allowed.'), { code: 'EPRIVATE' }));
+  return options.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
+});
 
 const clean = (s) => String(s ?? '').replace(/[\r\n]+/g, ' ').trim();
 const encodeWord = (s) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=`);
@@ -65,7 +79,10 @@ function replyReader(sock) {
 
 const open = (cfg, host, port) => new Promise((resolve, reject) => {
   const done = () => { sock.off('error', reject); resolve(sock); };
-  const sock = cfg.secure === 'tls' ? tls.connect({ host, port, servername: host }, done) : net.connect({ host, port }, done);
+  // allowPrivate is never read from saved settings (only host, port, secure, user and pass are stored); tests and ALLOW_PRIVATE_SMTP=1 set it.
+  const allow = cfg.allowPrivate === true || process.env.ALLOW_PRIVATE_SMTP === '1';
+  if (net.isIP(host) && isPrivate(host) && !allow) { reject(Object.assign(new Error('Private and local mail server addresses are not allowed.'), { permanent: true })); return; }
+  const sock = cfg.secure === 'tls' ? tls.connect({ host, port, servername: host, lookup: publicLookup(allow) }, done) : net.connect({ host, port, lookup: publicLookup(allow) }, done);
   sock.once('error', reject);
   sock.setTimeout(30000, () => sock.destroy(new Error('The mail server took too long to answer.')));
 });

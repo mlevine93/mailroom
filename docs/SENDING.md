@@ -43,7 +43,7 @@ If `_dmarc` already exists, leave it alone.
 ### 3. Key into Own Your Email
 
 1. In Resend: **API Keys** → **Create API Key**, permission **Sending access**, limited to your domain. Copy it; it starts with `re_`.
-2. In Own Your Email: open the brand → **Settings** → **Sending**. Service **Resend**, paste the key, save.
+2. In Own Your Email: open the brand → **Settings** → **Sending service**. Service **Resend**, paste the key, save.
 3. Set the brand's From address to an address on the verified domain, such as `hello@mail.yourbusiness.com`.
 4. Click **Check my domain**. All three should show **Found**: SPF (Own Your Email also looks on the `send.` subdomain where Resend puts it), DKIM (selector `resend`), and DMARC (the record on your main domain covers the subdomain).
 
@@ -51,13 +51,13 @@ If `_dmarc` already exists, leave it alone.
 
 Without this, Own Your Email keeps emailing addresses that bounce or people who marked you as spam, and the provider may suspend you.
 
-1. In Own Your Email → Settings → Sending → **Bounces and spam reports**, copy the webhook address.
+1. In Own Your Email → Settings → Sending service → **Bounces and spam reports**, copy the webhook address.
 2. In Resend: **Webhooks** → **Add Webhook**, paste the address, tick `email.bounced`, `email.complained` and `email.delivered`.
 3. Copy Resend's signing secret (`whsec_…`) into Own Your Email and save.
 
 ## SMTP services (Brevo, SMTP2GO, your mailbox)
 
-In Own Your Email → Settings → Sending, choose **SMTP** and enter what the provider gives you:
+In Own Your Email → Settings → Sending service, choose **SMTP** and enter what the provider gives you:
 
 | | Host | Port | Security | User / password |
 |---|---|---|---|---|

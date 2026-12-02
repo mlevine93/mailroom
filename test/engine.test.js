@@ -290,7 +290,7 @@ test('smtp client talks to a real socket and builds valid MIME', async () => {
   });
   const port = await new Promise((res) => server.listen(0, '127.0.0.1', () => res(server.address().port)));
   try {
-    const r = await sendSmtp({ host: '127.0.0.1', port, secure: 'none', user: 'u', pass: 'p' },
+    const r = await sendSmtp({ allowPrivate: true, host: '127.0.0.1', port, secure: 'none', user: 'u', pass: 'p' },
       { from: 'Zoë Shop <hi@acme.test>', to: 'a@x.co', subject: 'Héllo\r\nBcc: evil@x.co', html: '<p>Hi</p>', text: 'Hi', headers: { 'List-Unsubscribe': '<https://x/u/1>' } });
     assert.match(r.id, /@acme\.test>$/);
     assert.ok(lines.includes('MAIL FROM:<hi@acme.test>') && lines.includes('RCPT TO:<a@x.co>'));

@@ -133,17 +133,27 @@ Automations and campaigns run in **test mode**: their emails are written to the 
 
 1. **Add a brand** (one per business): name, From name and address, postal address (the law requires one in marketing email), colors.
 2. **Connect sending**: [SENDING.md](SENDING.md).
-3. **Bring your subscribers**: People → Import CSV. Leave "Start automations" off for people already on your list.
+3. **Bring your subscribers**: People → Import. Leave "Start automations" off for people already on your list.
 4. **Build automations and emails**, and read them in the Outbox while the brand is in test mode.
-5. **Connect your website**: Settings → Site keys, then the examples in the [README](../README.md#connect-your-website).
+5. **Connect your website**: Settings → Connect your website → New key, then the examples in the [README](../README.md#connect-your-website) and [API.md](API.md).
 6. **Invite others**: Logins → Invite someone. Each person sees every brand or only the ones you choose.
-7. **Go live**: Sending settings → switch the brand to live.
+7. **Go live**: Settings → Test mode or live → Go live.
+
+Texting is optional: see [TEXTING.md](TEXTING.md).
 
 Moving from another tool? See [Moving from another tool](../README.md#moving-from-another-tool).
 
 ## Backups
 
-Everything is in the data folder (`/data` on Railway): `mailroom.db` and `secret.key`. Keep both. Without `secret.key`, saved sending keys can no longer be read and tracked links in emails already sent stop working. If you set `APP_SECRET` instead, keep a copy of that value: it replaces `secret.key`. If you set `MAILROOM_DB`, back up that file too.
+Everything is in the data folder (`/data` on Railway). **Back up the whole folder, never single files**: recent changes live in `mailroom.db-wal` until the app stops cleanly, so a copy of `mailroom.db` on its own can be missing data or even empty. The folder also holds `secret.key` (without it, saved sending keys can no longer be read and tracked links in emails already sent stop working) and `uploads/` (pictures used in your emails). If you set `APP_SECRET` instead, keep a copy of that value: it replaces `secret.key`. If you set `MAILROOM_DB`, back up that file's folder too.
+
+The safest way, which works while the app is running:
+
+```
+node server/cli.js backup /path/to/keep/backups
+```
+
+It writes one complete, checked copy of the database plus `secret.key` and the uploads into a dated folder. Copy that folder off the machine.
 
 - **Railway:** the service's **Backups** tab takes volume backups. Turn on a schedule.
 - **Your own server (Docker):** stop it for a few seconds, archive the volume, start it again. Own Your Email picks up where it left off.
@@ -154,17 +164,40 @@ Everything is in the data folder (`/data` on Railway): `mailroom.db` and `secret
   docker start mailroom
   ```
 
-  Then copy the `.tgz` file off the server. Without Docker, do the same with your data folder: stop Own Your Email, copy the whole folder, start it.
+  Then copy the `.tgz` file off the server. Without Docker, either run the backup command above, or stop the app, copy the whole data folder, and start it again.
+
+## Restoring
+
+1. Stop the app.
+2. Empty the data folder and put every file from the backup into it (`mailroom.db`, `secret.key`, `uploads/`).
+3. Start the app, sign in, and open the Outbox to check your history is there.
+
+With Docker:
+
+```
+docker stop mailroom
+docker run --rm -v mailroom-data:/data -v "$PWD":/backup alpine sh -c "rm -rf /data/* && tar xzf /backup/mailroom-DATE.tgz -C /data"
+docker start mailroom
+```
+
+The app refuses to start if it finds a database without its `secret.key`, so a half-restored backup cannot quietly break your saved keys. Test a restore once before you need it.
+
+## Locked out
+
+- **A teammate forgot their password:** the owner opens Logins and makes them a new-password link.
+- **The owner forgot theirs:** on the machine the app runs on (in Railway: the service's shell), run `node server/cli.js reset-owner-password`. It prints a link that works once, for one hour.
 
 ## Updating
 
+Back up before every update, and read [CHANGELOG.md](../CHANGELOG.md) for anything a version asks you to do.
+
 - **Railway, one click:** the service's Settings → Source → **Check for updates**.
 - **Railway, by hand:** on GitHub, click **Sync fork** on your copy. Railway rebuilds on its own.
+- **Docker:** `git pull`, `docker build -f docker/Dockerfile -t mailroom .`, then `docker stop mailroom && docker rm mailroom` and run the same `docker run` command as before. The data stays in the `mailroom-data` volume.
 
-The database updates itself on start.
-- **Docker:** `git pull`, `docker build -f docker/Dockerfile -t mailroom .`, then stop, remove and re-run the container with the same volume.
+The database updates itself on start. Going back to an older version after that is not supported: the app refuses to open a database made by a newer one. Restore the backup you took instead.
 
-Back up before every update.
+When the app is told to stop, it finishes the message it is in the middle of sending first (up to 25 seconds).
 
 ## Settings reference
 
@@ -173,7 +206,12 @@ Back up before every update.
 | `PUBLIC_URL` | The address inboxes reach. Not needed on Railway |
 | `SETUP_TOKEN` | One-time code for creating the owner account. Required on a public server |
 | `PORT` | Port to listen on. Default 4455 |
-| `HOST` | Listen address. `0.0.0.0` in a container or server; set for you on Railway |
+| `HOST` | Listen address. Default `127.0.0.1`, which is right behind a proxy on the same machine. `0.0.0.0` in a container; set for you on Railway |
+| `MAILROOM_DB` | Optional path for the database file. Default: `mailroom.db` in the data folder |
+| `TICK_MS` | How often the background worker runs, in milliseconds. Default 5000 |
+| `ALLOW_LOCAL_LIVE` | `1` lets a brand go live on a localhost address. For development only |
+| `ALLOW_PRIVATE_SMTP` | `1` allows a mail server on a private or local address. Off by default |
+| `ALLOW_NEW_SECRET` | `1` starts with a new `secret.key` when the old one is lost. Saved sending keys must be entered again |
 | `MAILROOM_DATA` | Data folder. Default `./data`; the volume on Railway |
 | `APP_SECRET` | Optional. If unset, one is made and kept in the data folder |
-| `TRUST_PROXY` | `1` behind a proxy that sets `X-Forwarded-For`. On by default on Railway |
+| `TRUST_PROXY` | `1` behind a proxy that adds the visitor's address to `X-Forwarded-For` (the last entry is used). On by default on Railway |

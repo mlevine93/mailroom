@@ -147,6 +147,33 @@ export const MIGRATIONS = [
   ALTER TABLE messages ADD COLUMN from_name TEXT NOT NULL DEFAULT '';
   ALTER TABLE messages ADD COLUMN reply_to TEXT NOT NULL DEFAULT '';
   `,
+  `
+  ALTER TABLE profiles ADD COLUMN phone TEXT NOT NULL DEFAULT '';
+  ALTER TABLE profiles ADD COLUMN sms_status TEXT NOT NULL DEFAULT 'none';
+  ALTER TABLE profiles ADD COLUMN sms_consent_source TEXT NOT NULL DEFAULT '';
+  ALTER TABLE profiles ADD COLUMN sms_consent_at INTEGER;
+  CREATE INDEX profiles_phone ON profiles(brand_id, phone);
+  ALTER TABLE brands ADD COLUMN sms_provider TEXT NOT NULL DEFAULT 'none';
+  ALTER TABLE brands ADD COLUMN sms_config TEXT NOT NULL DEFAULT '';
+  ALTER TABLE brands ADD COLUMN sms_settings TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'email';
+  ALTER TABLE messages ADD COLUMN to_phone TEXT NOT NULL DEFAULT '';
+  ALTER TABLE campaigns ADD COLUMN channel TEXT NOT NULL DEFAULT 'email';
+  ALTER TABLE campaigns ADD COLUMN sms_body TEXT NOT NULL DEFAULT '';
+  `,
+  `
+  CREATE INDEX messages_campaign_stats ON messages(campaign_id, status, opened_at, clicked_at) WHERE campaign_id IS NOT NULL;
+  CREATE INDEX messages_flow_stats ON messages(flow_id, step_id, status, opened_at, clicked_at) WHERE flow_id IS NOT NULL;
+  CREATE INDEX messages_brand_stats ON messages(brand_id, created_at, status, kind, opened_at, clicked_at);
+  CREATE INDEX messages_bodies ON messages(created_at) WHERE html != '';
+  CREATE INDEX flow_runs_profile ON flow_runs(profile_id, status);
+  ALTER TABLE campaigns ADD COLUMN paused_reason TEXT NOT NULL DEFAULT '';
+  CREATE TABLE sms_optouts(
+    brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE, phone TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL, PRIMARY KEY(brand_id, phone));
+  CREATE TABLE sms_inbound(
+    brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE, sid TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(brand_id, sid));
+  `,
 ];
 
 export function openDb(file = ':memory:') {
@@ -154,6 +181,7 @@ export function openDb(file = ':memory:') {
   const raw = new DatabaseSync(file);
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   const version = raw.prepare('PRAGMA user_version').get().user_version;
+  if (version > MIGRATIONS.length) { raw.close(); throw new Error('This database was made by a newer version of the app. Update the app; do not run an older copy on it.'); }
   for (let i = version; i < MIGRATIONS.length; i++) {
     raw.exec('BEGIN');
     try {
@@ -182,8 +210,8 @@ export function openDb(file = ':memory:') {
     insert: (sql, ...p) => Number(stmt(sql).run(...fix(p)).lastInsertRowid),
     tx(fn) {
       if (depth) return fn();
+      raw.exec('BEGIN IMMEDIATE'); // if this fails (database busy), nothing was started and the count below stays right
       depth++;
-      raw.exec('BEGIN IMMEDIATE');
       try { const r = fn(); raw.exec('COMMIT'); return r; }
       catch (e) { raw.exec('ROLLBACK'); throw e; }
       finally { depth--; }

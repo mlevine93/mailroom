@@ -23,7 +23,7 @@ export const avatar = (b) => h('span', { class: 'avatar', style: { background: b
 export async function loadBrands() {
   const d = await api('GET', '/api/admin/brands');
   state.brands = d.brands;
-  state.meta = { public_url: d.public_url, local: d.local, providers: d.providers, default_theme: d.default_theme };
+  state.meta = { public_url: d.public_url, local: d.local, providers: d.providers, sms_providers: d.sms_providers, default_theme: d.default_theme };
   if (state.brand) state.brand = state.brands.find((b) => b.id === state.brand.id) || null;
   return d;
 }
@@ -65,17 +65,28 @@ function shell(section, content) {
       h('small', { class: 'muted', style: { padding: '4px 10px' } }, state.name || state.email),
       h('button', { class: 'btn ghost small', onclick: act(async () => { await api('POST', '/api/logout', {}); location.reload(); }) }, 'Sign out')));
   const banner = !b ? null : b.live
-    ? h('div', { class: 'banner live' }, h('span', { class: 'grow' }, h('b', {}, 'Live. '), `Approved campaigns and automations that are on send real email from ${b.from_email}.`))
-    : h('div', { class: 'banner' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode. '), 'Nothing is emailed to anyone. Every email is written to the Outbox so you can read exactly what would go out.'),
+    ? h('div', { class: 'banner live' }, h('span', { class: 'grow' }, h('b', {}, 'Live. '), `Approved campaigns and automations that are on send real messages${b.from_email ? ' from ' + b.from_email : ''}.`))
+    : h('div', { class: 'banner' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode. '), h('span', { class: 'more' }, 'Nothing is sent to anyone. Every email and text is written to the Outbox so you can read exactly what would go out.')),
       h('a', { class: 'btn small', href: `#/b/${b.id}/settings` }, 'Sending settings'));
   root.className = 'shell';
   root.replaceChildren(side, h('main', { class: 'main', id: 'main', tabindex: '-1' }, banner, content));
 }
 
 let current = location.hash;
+let shown = null;
 let seq = 0;
+// After moving to a different page: start at the top, name the tab, and put keyboard focus on the new content.
+// A refresh of the same page (after a save, say) leaves scroll and focus alone.
+function landed() {
+  shown = location.hash;
+  scrollTo(0, 0);
+  const title = document.querySelector('#main h1')?.textContent || document.querySelector('#main input[aria-label$=" name"]')?.value || '';
+  document.title = [...new Set([title, state.brand?.name, 'Own Your Email'].filter(Boolean))].join(' · ');
+  document.getElementById('main')?.focus({ preventScroll: true });
+}
 async function route() {
   if (location.hash !== current && isDirty() && !confirm('You have changes that are not saved. Leave without saving?')) { history.replaceState(null, '', current); return; }
+  const moved = location.hash !== shown;
   current = location.hash;
   setDirty(null);
   document.querySelectorAll('.menu').forEach((m) => m.remove());
@@ -83,7 +94,7 @@ async function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   try {
     if (parts[0] === 'join' && parts[1]) return joinScreen(root, parts[1], start);
-    if (parts[0] === 'logins') { state.brand = null; const el = await loginsPage(); if (mine === seq) shell('logins', el); return; }
+    if (parts[0] === 'logins') { state.brand = null; const el = await loginsPage(); if (mine === seq) { shell('logins', el); if (moved) landed(); } return; }
     if (parts[0] === 'b' && parts[1]) {
       state.brand = state.brands.find((x) => String(x.id) === parts[1]) || null;
       if (!state.brand) { await loadBrands(); state.brand = state.brands.find((x) => String(x.id) === parts[1]) || null; }
@@ -95,11 +106,11 @@ async function route() {
     } else {
       state.brand = null;
       if (parts[0] === 'brands' || !state.brands.length) await loadBrands();
-      if (!state.brands.length || parts[0] === 'brands') { const el = await brandsPage(); if (mine === seq) shell('', el); return; }
+      if (!state.brands.length || parts[0] === 'brands') { const el = await brandsPage(); if (mine === seq) { shell('', el); if (moved) landed(); } return; }
       const last = state.brands.find((x) => String(x.id) === localStorage.getItem('mailroom.brand')) || state.brands[0];
       return go(`/b/${last.id}/home`);
     }
-    if (mine === seq) scrollTo(0, 0);
+    if (mine === seq && moved) landed();
   } catch (e) {
     if (mine === seq) shell(parts[2] || '', h('div', { class: 'card' }, h('h2', {}, 'This page could not load'), h('p', { class: 'muted' }, e.message), h('button', { class: 'btn', onclick: () => route() }, 'Try again')));
   }
@@ -117,12 +128,13 @@ function authScreen(setup, mode) {
   root.className = 'auth';
   root.replaceChildren(h('form', { class: 'card stack', onsubmit: submit },
     h('div', {}, h('div', { class: 'logo' }, (() => { const i = icon('mail'); i.style.cssText = 'width:22px;height:22px;color:#fff'; return i; })()),
-      h('h1', {}, setup ? 'Set up Own Your Email' : 'Sign in'), h('p', { class: 'muted' }, setup ? 'Create the owner account. It sees every business, and you can invite others later.' : 'Welcome back.')),
+      h('h1', {}, setup ? 'Set up Own Your Email' : 'Sign in'), h('p', { class: 'muted' }, setup ? 'Create the owner account. It sees every brand, and you can invite others later.' : 'Welcome back.')),
     field('Email', input('', (x) => { v.email = x; }, { type: 'email', autocomplete: 'username', required: true })),
     field('Password', input('', (x) => { v.password = x; }, { type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true, minlength: setup ? 10 : null }), setup ? 'At least 10 characters.' : null),
     setup && mode === 'token' ? field('Setup code', input('', (x) => { v.setup_token = x; }, { type: 'password', autocomplete: 'off', required: true }), 'The SETUP_TOKEN value from the server settings.') : null,
     setup && mode === 'blocked' ? h('div', { class: 'note warn' }, 'This copy is reachable from the internet, so first-time setup is locked. Set SETUP_TOKEN in the server environment, restart, then come back.') : null,
-    h('button', { class: 'btn primary', type: 'submit', disabled: setup && mode === 'blocked' }, setup ? 'Create account' : 'Sign in')));
+    h('button', { class: 'btn primary', type: 'submit', disabled: setup && mode === 'blocked' }, setup ? 'Create account' : 'Sign in'),
+    setup ? null : h('small', {}, 'Forgot your password? Ask the owner for a new-password link (Logins page). If you are the owner, see "Locked out" in the install guide.')));
   root.querySelector('input').focus();
 }
 
@@ -138,5 +150,6 @@ async function start() {
   window.addEventListener('hashchange', route);
   await route();
 }
+document.getElementById('skip')?.addEventListener('click', () => document.getElementById('main')?.focus());
 start().catch((e) => { root.textContent = 'Own Your Email could not start: ' + e.message; });
 export { toast, num };

@@ -16,6 +16,10 @@ export async function sendResend(cfg, mail) {
     const err = new Error(`Resend said no (${res.status}): ${body.message || body.name || 'unknown error'}`);
     // 4xx other than rate limiting means the request itself is wrong; retrying will not help.
     err.permanent = res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 409;
+    // A bad key, an unverified domain or a used-up quota is about the account, not this one email.
+    err.account = res.status === 401 || res.status === 403 || res.status === 429;
+    const wait = Number(res.headers.get('retry-after'));
+    if (Number.isFinite(wait) && wait > 0) err.retryAfter = Math.min(wait, 3600) * 1000;
     throw err;
   }
   return { id: body.id || '' };
