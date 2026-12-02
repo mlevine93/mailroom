@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../server/db.js';
+import { createApp } from '../server/index.js';
+
+async function start(landing) {
+  const cfg = { port: 0, host: '127.0.0.1', publicUrl: 'https://mail.example.test', secret: 'test-secret', isLocal: false, setupToken: 'setup-code', tickMs: 1e9, dbFile: ':memory:', trustProxy: false, dataDir: '', landing };
+  const inst = createApp(cfg, { db: openDb(':memory:'), now: () => Date.UTC(2026, 0, 1), log: () => {} });
+  const { port } = await inst.start();
+  return { inst, base: `http://127.0.0.1:${port}`, get: (p) => fetch(`http://127.0.0.1:${port}${p}`) };
+}
+
+test('the landing page is off unless LANDING turns it on', async () => {
+  const off = await start('');
+  try {
+    for (const p of ['/welcome', '/landing.css', '/landing.html', '/welcome/shots/home.jpg']) assert.equal((await off.get(p)).status, 404, p);
+    assert.equal((await off.get('/')).status, 200, 'the app itself still loads');
+  } finally { await off.inst.stop(); }
+
+  const on = await start('on');
+  try {
+    const page = await on.get('/welcome');
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type'), /text\/html/);
+    assert.equal(page.headers.get('x-robots-tag'), null);
+    const csp = page.headers.get('content-security-policy');
+    assert.match(csp, /default-src 'none'/);
+    assert.doesNotMatch(csp, /script-src|unsafe-inline|https:/);
+    const html = await page.text();
+    assert.match(html, /Own Your Email/);
+    assert.doesNotMatch(html, /<script|\son\w+=|style=/i, 'no scripts or inline styles, so the strict policy holds');
+    assert.doesNotMatch(html, /\bAI\b/);
+    assert.equal((await on.get('/landing.css')).status, 200);
+    assert.equal((await on.get('/landing.html')).status, 404, 'one address only');
+    assert.equal((await on.get('/welcome/shots/home.jpg')).status, 200);
+    assert.equal((await on.get('/welcome/shots/people.jpg')).status, 404, 'only the listed pictures');
+    assert.equal((await on.get('/welcome/shots/..%2F..%2Fpackage.json')).status, 404);
+    assert.match(await (await on.get('/')).text(), /<div id="app"|<body/i, '"/" is still the app');
+  } finally { await on.inst.stop(); }
+
+  const review = await start('review');
+  try {
+    for (const p of ['/welcome', '/landing.css', '/welcome/shots/home.jpg']) {
+      const r = await review.get(p);
+      assert.equal(r.status, 200, p);
+      assert.equal(r.headers.get('x-robots-tag'), 'noindex', p);
+    }
+  } finally { await review.inst.stop(); }
+});
+
+test('with the landing page on, a signed-out visitor to / is sent to it; /?signin and review mode still open the app', async () => {
+  const on = await start('on');
+  try {
+    const home = await fetch(on.base + '/', { redirect: 'manual' });
+    assert.equal(home.status, 302);
+    assert.equal(home.headers.get('location'), '/welcome');
+    assert.equal((await fetch(on.base + '/?signin', { redirect: 'manual' })).status, 200);
+    assert.equal((await fetch(on.base + '/', { redirect: 'manual', headers: { cookie: 'mailroom_session=anything' } })).status, 200);
+  } finally { await on.inst.stop(); }
+  const review = await start('review');
+  try { assert.equal((await fetch(review.base + '/', { redirect: 'manual' })).status, 200); } finally { await review.inst.stop(); }
+});

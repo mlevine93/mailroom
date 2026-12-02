@@ -5,8 +5,13 @@ import { richEditor, loadSignatures, forgetSignatures, uploadButton } from '../c
 
 const BODY_SIZES = [9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18, 20];
 
-export async function settingsPage() {
+const TABS = [['brand', 'Brand'], ['look', 'Look and signatures'], ['sending', 'Sending'], ['texts', 'Text messages'], ['site', 'Your website'], ['account', 'Blocked and account']];
+// Which tab is open survives a save (the page redraws) but not a move to another page.
+let memo = { hash: '', tab: 'brand' };
+
+export async function settingsPage(args = []) {
   const b = state.brand;
+  if (memo.hash !== location.hash) memo = { hash: location.hash, tab: TABS.some(([k]) => k === args[0]) ? args[0] : 'brand' };
   const [keys, sup] = await Promise.all([api('GET', B('/keys')), api('GET', B('/suppressions'))]);
   const v = { name: b.name, from_name: b.from_name, from_email: b.from_email, reply_to: b.reply_to, postal_address: b.postal_address, website: b.website, logo_url: b.logo_url, theme: { ...b.theme } };
   let saved = JSON.stringify(v);
@@ -193,9 +198,26 @@ await fetch("${base}/api/v1/identify", {
   }
   drawSigs();
 
+  const panels = {};
+  const tabButtons = TABS.map(([key, label]) => h('button', { type: 'button', role: 'tab', id: 'tab-' + key, 'aria-controls': 'panel-' + key, 'aria-selected': String(key === memo.tab), tabindex: key === memo.tab ? '0' : '-1',
+    onclick: () => show(key), onkeydown: (e) => {
+      const i = TABS.findIndex(([k]) => k === key);
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault(); show(TABS[(to + TABS.length) % TABS.length][0], true);
+    } }, label));
+  function show(key, focus) {
+    memo.tab = key;
+    // Keep the address in step with the open tab, so a link to another tab always moves.
+    history.replaceState(null, '', location.hash.replace(/(\/settings)(\/[^/]*)?$/, '$1/' + key));
+    TABS.forEach(([k], i) => { panels[k].hidden = k !== key; tabButtons[i].setAttribute('aria-selected', String(k === key)); tabButtons[i].tabIndex = k === key ? 0 : -1; if (k === key && focus) tabButtons[i].focus(); });
+  }
+  const panel = (key, ...children) => (panels[key] = h('div', { class: 'tabpanel stack', role: 'tabpanel', id: 'panel-' + key, 'aria-labelledby': 'tab-' + key, hidden: key === memo.tab ? null : '' }, children));
+
   return h('div', { class: 'stack' },
     h('div', { class: 'pagehead' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, `Everything here applies to ${b.name} only.`))),
-    h('div', { class: 'grid cols-2' },
+    h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Settings sections' }, tabButtons),
+    panel('brand',
       h('div', { class: 'card stack' }, h('h2', {}, 'Who the email is from'),
         field('Brand name', input(v.name, (x) => { v.name = x; })),
         h('div', { class: 'grid cols-2' }, field('From name', input(v.from_name, (x) => { v.from_name = x; }), 'What people see in their inbox.'), field('From address', input(v.from_email, (x) => { v.from_email = x; }, { type: 'email' }))),
@@ -203,33 +225,34 @@ await fetch("${base}/api/v1/identify", {
         field('Postal address', input(v.postal_address, (x) => { v.postal_address = x; }), 'Printed at the bottom of marketing email. US law (CAN-SPAM) requires a real mailing address.'),
         field('Website', input(v.website, (x) => { v.website = x; }, { placeholder: 'https://' })),
         (() => { const logo = input(v.logo_url, (x) => { v.logo_url = x; }, { placeholder: 'https://…/logo.png' }); return h('div', { class: 'row', style: { alignItems: 'flex-end' } }, h('div', { class: 'grow' }, field('Logo (optional)', logo, 'Shown at the top of every designed email. Upload one or paste a link.')), uploadButton((url) => { logo.value = url; v.logo_url = url; })); })(),
-        h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: saveBrand }, 'Save'))),
+        h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: saveBrand }, 'Save')))),
+    panel('look',
       h('div', { class: 'card stack' }, h('h2', {}, 'How the email looks'),
         h('div', { class: 'grid cols-3' }, color('primary', 'Buttons'), color('link', 'Links'), color('button_text', 'Button text'), color('text', 'Text'), color('bg', 'Page background'), color('card', 'Email background'), color('muted', 'Footer text')),
         h('div', { class: 'grid cols-3' }, field('Default font', select(FONTS.some(([f]) => f === v.theme.font) ? FONTS : [[v.theme.font, 'Current'], ...FONTS], v.theme.font, (x) => { v.theme.font = x; v.theme.heading_font = x; }), 'Fonts every inbox already has.'),
           field('Default size', select((BODY_SIZES.includes(Number(v.theme.font_size)) ? BODY_SIZES : [...BODY_SIZES, Number(v.theme.font_size)].sort((a, z) => a - z)).map((s) => [s, s + ' pt']), v.theme.font_size || 12, (x) => { v.theme.font_size = Number(x); }), '12 pt suits most email.'),
           field('Rounded corners', input(v.theme.radius, (x) => { v.theme.radius = Number(x) || 0; }, { type: 'number', min: 0, max: 32 }), '0 is square.')),
         frame, h('small', {}, 'Save to refresh the sample.'),
-        h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: saveBrand }, 'Save')))),
+        h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: saveBrand }, 'Save'))),
     h('div', { class: 'card stack', id: 'signatures' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Signatures'), h('button', { class: 'btn', onclick: () => editSig() }, icon('plus'), 'New signature')),
       h('p', { class: 'muted', style: { margin: 0 } }, 'Save your sign-offs once. Add a Signature block to any email, or use the Signature button in a text box to paste a copy. The default is used wherever you do not pick one.'),
-      sigBox),
-    liveCard,
-    h('div', { class: 'grid cols-2' },
+      sigBox)),
+    panel('sending',
       h('div', { class: 'card stack' }, h('h2', {}, 'Sending service'), h('p', { class: 'muted', style: { margin: 0 } }, 'Own Your Email decides what to send and when. A sending service does the actual delivery to inboxes.'), provBox),
       h('div', { class: 'card stack' }, h('h2', {}, 'Is your domain set up to send?'),
         h('p', { class: 'muted', style: { margin: 0 } }, 'Three records decide whether inboxes trust mail from your address.'),
         h('div', { class: 'row' }, h('div', { class: 'grow' }, input('', (x) => { selector = x.trim(); }, { placeholder: 'DKIM selector (optional)', 'aria-label': 'DKIM selector', style: 'margin:0' })), h('button', { class: 'btn', onclick: runDns }, 'Check my domain')),
-        dnsBox)),
-    h('div', { class: 'card stack', id: 'texts' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Text messages'), pill(b.sms_provider === 'none' ? 'draft' : 'live', b.sms_provider === 'none' ? 'Not connected' : 'Connected')),
+        dnsBox),
+      liveCard),
+    panel('texts', h('div', { class: 'card stack', id: 'texts' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Text messages'), pill(b.sms_provider === 'none' ? 'draft' : 'live', b.sms_provider === 'none' ? 'Not connected' : 'Connected')),
       h('p', { class: 'muted', style: { margin: 0 } }, 'Send texts in campaigns and automations, alongside email. Texts need their own permission from each person: an email subscriber has not agreed to texts.'),
-      smsBox),
-    h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your website'), state.role === 'owner' ? h('button', { class: 'btn', onclick: newKey }, icon('plus'), 'New key') : null),
+      smsBox)),
+    panel('site', h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your website'), state.role === 'owner' ? h('button', { class: 'btn', onclick: newKey }, icon('plus'), 'New key') : null),
       h('p', { class: 'muted', style: { margin: 0 } }, 'Your site or scripts tell Own Your Email when someone signs up, buys or cancels. Each key works for this brand only.'),
       keys.keys.length ? h('table', {}, h('tbody', {}, keys.keys.map((k) => h('tr', {}, h('td', {}, h('b', {}, k.name)), h('td', { class: 'mono' }, k.prefix + '…'), h('td', {}, k.last_used_at ? `last used ${when(k.last_used_at)}` : 'never used'),
         h('td', { style: { textAlign: 'right' } }, state.role !== 'owner' ? null : h('button', { class: 'btn small danger', onclick: act(async () => { if (await confirmBox('Remove this key?', 'Anything still using it stops working straight away.', { label: 'Remove key', danger: true })) { await api('DELETE', B('/keys/' + k.id)); rerender(); } }) }, 'Remove')))))) : null,
-      h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Show example code'), h('pre', { class: 'snip' }, snippet))),
-    h('div', { class: 'grid cols-2' },
+      h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Show example code'), h('pre', { class: 'snip' }, snippet)))),
+    panel('account',
       h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Never email these'), h('button', { class: 'btn small', onclick: supImport }, 'Add addresses')),
         h('p', { class: 'muted', style: { margin: 0 } }, `${num(sup.total)} blocked address${sup.total === 1 ? '' : 'es'}. Hard bounces and spam reports land here on their own.`),
         sup.rows.length ? h('ul', { class: 'plain', style: { fontSize: '14px', maxHeight: '180px', overflowY: 'auto' } }, sup.rows.slice(0, 50).map((s) => h('li', { class: 'row', style: { padding: '3px 0' } }, h('span', { class: 'grow' }, s.email), h('small', {}, `${s.reason} · ${day(s.ts)}`)))) : null),

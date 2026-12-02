@@ -18,6 +18,7 @@ import { checkDomain } from './dns-check.js';
 import { RECIPES } from './recipes.js';
 import { exportBrand, importBrand } from './portable.js';
 import { canSeeBrand, grantBrand } from './accounts.js';
+import { backupsDir, listBackups, runBackup, backupKeep, streamTarGz } from './backup.js';
 
 const DAY = 86400e3;
 const REENTRY = ['once', 'one_at_a_time', 'always'];
@@ -796,4 +797,34 @@ export function adminRoutes(r, app) {
   r.delete(`${B}/forms/:id`, ({ brand, params }) => { db.run('DELETE FROM forms WHERE id = ?', own('forms', params.id, brand.id).id); return { ok: true }; });
 
   r.get(`${B}/audit`, ({ brand }) => ({ rows: db.all('SELECT action, detail, ts FROM audit WHERE brand_id = ? ORDER BY id DESC LIMIT 100', brand.id) }));
+
+  // ---- backups (owner only: a backup holds every brand's people, the saved sending keys and the key that unlocks them) ----
+  const backupRows = () => listBackups(backupsDir(app.cfg), { sizes: true }).map((b) => ({ name: b.name, at: new Date(b.at).toISOString(), size: b.size }));
+  const backupStatus = () => ({
+    daily: app.cfg.backupDaily === true, keep: backupKeep(app.cfg),
+    last_error: app.backupError ? { at: new Date(app.backupError.at).toISOString(), message: app.backupError.message } : null,
+    backups: app.cfg.dataDir ? backupRows() : [],
+  });
+  r.get(`${A}/backups`, () => backupStatus(), { owner: true });
+  r.post(`${A}/backups`, () => {
+    let made;
+    try { made = runBackup(app); } catch (e) { fail(e.status || 500, e.status ? e.message : 'The backup could not be taken. The reason is shown under "last error".'); }
+    return { ok: true, backup: { name: made.name, at: new Date(made.at).toISOString(), people: made.people }, ...backupStatus() };
+  }, { owner: true, limit: [12, 3600e3] });
+  // The newest backup as one .tar.gz file: the database copy, secret.key and uploads. Streamed, never cached.
+  r.get(`${A}/backups/latest.tar.gz`, async ({ res }) => {
+    const newest = app.cfg.dataDir ? listBackups(backupsDir(app.cfg))[0] : null;
+    if (!newest) fail(404, 'There is no backup yet. Take one first.');
+    // While it is being read, a newer backup must not clear it away.
+    const reading = (app._backupReading ||= new Map());
+    reading.set(newest.name, (reading.get(newest.name) || 0) + 1);
+    res.writeHead(200, {
+      'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="ownyouremail-${newest.name}.tar.gz"`,
+      'Cache-Control': 'no-store, private', Pragma: 'no-cache',
+    });
+    try { await streamTarGz(path.join(backupsDir(app.cfg), newest.name), res, newest.name); app.log('backup downloaded', newest.name); }
+    catch (e) { app.log('backup download cut short', e.message); res.destroy(); }
+    finally { const n = reading.get(newest.name) - 1; if (n > 0) reading.set(newest.name, n); else reading.delete(newest.name); }
+    return null;
+  }, { owner: true, limit: [12, 3600e3] });
 }

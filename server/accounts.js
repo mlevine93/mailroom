@@ -36,7 +36,7 @@ export function accountRoutes(r, app, { startSession, password }) {
     if (u.role === 'owner') fail(400, 'The owner login cannot be changed here. Use Change password in Settings.');
     return u;
   };
-  const link = (token) => `${app.cfg.publicUrl}/#/join/${token}`;
+  const link = (token) => `${app.cfg.publicUrl}/?signin#/join/${token}`;
   const makeLink = (kind, fields, ttl) => {
     const token = rand(24);
     db.run('INSERT INTO invites(token_hash, kind, user_id, name, all_brands, brands, created_by, expires_at, created_at) VALUES(?,?,?,?,?,?,?,?,?)',

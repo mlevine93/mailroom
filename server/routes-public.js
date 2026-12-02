@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { fail, sendHtml, sendJson } from './http.js';
 import { enqueue } from './sender.js';
 import { parse } from './db.js';
@@ -164,6 +165,30 @@ export function publicRoutes(r, app) {
     sendHtml(res, 200, page(t.brand, 'Confirmed', `<h1>You are on the list</h1><p>${esc(parse(t.f.config, {}).success || 'Thanks for confirming.')}</p>`));
     return null;
   }, { public: true, limit: [60, 60e3] });
+
+  // ---- the public landing page for ownyouremail.io ----
+  // Off unless LANDING is "on" or "review", so a self-hosted copy never shows it. "review" also tells search engines to stay away.
+  const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const landingMode = () => { const v = String(app.cfg.landing ?? process.env.LANDING ?? '').trim().toLowerCase(); return v === 'on' || v === 'review' ? v : ''; };
+  const LANDING_CSP = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'";
+  const LANDING_SHOTS = ['home.jpg', 'automation.jpg', 'email-editor.jpg', 'outbox.jpg'];
+  const landingFile = (res, file, type, cache) => {
+    const mode = landingMode();
+    if (!mode) fail(404, 'Not found.');
+    let data;
+    try { data = fs.readFileSync(file); } catch { fail(404, 'Not found.'); }
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': cache, 'Content-Security-Policy': LANDING_CSP, ...(mode === 'review' ? { 'X-Robots-Tag': 'noindex' } : {}) });
+    res.end(data);
+    return null;
+  };
+  r.get('/welcome', ({ res }) => landingFile(res, path.join(repoRoot, 'site', 'landing.html'), 'text/html; charset=utf-8', 'no-cache'), { public: true, limit: [600, 60e3] });
+  r.get('/landing.css', ({ res }) => landingFile(res, path.join(repoRoot, 'site', 'landing.css'), 'text/css; charset=utf-8', 'no-cache'), { public: true, limit: [600, 60e3] });
+  // The page has one address. This also keeps the file from being served as a plain static file when the page is off.
+  r.get('/welcome/shots/:name', ({ params, res }) => {
+    const name = String(params.name);
+    if (!LANDING_SHOTS.includes(name)) fail(404, 'Not found.');
+    return landingFile(res, path.join(repoRoot, 'docs', 'screenshots', name), 'image/jpeg', 'public, max-age=3600');
+  }, { public: true, limit: [3000, 60e3] });
 
   // ---- images uploaded in the editor ----
   r.get('/i/:file', ({ params, res }) => {

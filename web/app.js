@@ -51,12 +51,15 @@ function brandMenu(anchor) {
   ]);
 }
 
+const wordmark = (href) => h(href ? 'a' : 'div', { class: 'wordmark', href: href || null }, h('span', { class: 'logo', 'aria-hidden': 'true' }, icon('mail')), h('span', {}, 'Own Your Email'));
+
 function shell(section, content) {
   const b = state.brand;
   const side = h('aside', { class: 'side' },
+    wordmark('#/brands'),
     b ? h('button', { class: 'brandpick', 'aria-haspopup': 'menu', onclick: (e) => brandMenu(e.currentTarget) }, avatar(b),
       h('span', { class: 'name' }, b.name, h('span', { class: 'sub' }, b.live ? 'Live' : 'Test mode')), icon('chev'))
-      : h('a', { class: 'brandpick', href: '#/brands' }, h('span', { class: 'name' }, 'Own Your Email')),
+      : null,
     b ? h('nav', { class: 'nav', 'aria-label': 'Sections' }, NAV.map(([key, label, ic]) =>
       h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === section ? 'page' : null, title: label }, icon(ic), h('span', {}, label)))) : null,
     h('div', { class: 'foot' },
@@ -66,8 +69,8 @@ function shell(section, content) {
       h('button', { class: 'btn ghost small', onclick: act(async () => { await api('POST', '/api/logout', {}); location.reload(); }) }, 'Sign out')));
   const banner = !b ? null : b.live
     ? h('div', { class: 'banner live' }, h('span', { class: 'grow' }, h('b', {}, 'Live. '), `Approved campaigns and automations that are on send real messages${b.from_email ? ' from ' + b.from_email : ''}.`))
-    : h('div', { class: 'banner' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode. '), h('span', { class: 'more' }, 'Nothing is sent to anyone. Every email and text is written to the Outbox so you can read exactly what would go out.')),
-      h('a', { class: 'btn small', href: `#/b/${b.id}/settings` }, 'Sending settings'));
+    : h('div', { class: 'banner' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode. '), h('span', { class: 'more' }, 'Campaigns and automations reach no one: every message is written to the Outbox so you can read exactly what would go out. Only a test you send yourself goes out as a real email.')),
+      h('a', { class: 'btn small', href: `#/b/${b.id}/settings/sending` }, 'Sending settings'));
   root.className = 'shell';
   root.replaceChildren(side, h('main', { class: 'main', id: 'main', tabindex: '-1' }, banner, content));
 }
@@ -127,13 +130,13 @@ function authScreen(setup, mode) {
   });
   root.className = 'auth';
   root.replaceChildren(h('form', { class: 'card stack', onsubmit: submit },
-    h('div', {}, h('div', { class: 'logo' }, (() => { const i = icon('mail'); i.style.cssText = 'width:22px;height:22px;color:#fff'; return i; })()),
-      h('h1', {}, setup ? 'Set up Own Your Email' : 'Sign in'), h('p', { class: 'muted' }, setup ? 'Create the owner account. It sees every brand, and you can invite others later.' : 'Welcome back.')),
+    h('div', {}, wordmark(),
+      h('h1', {}, setup ? 'Create your account' : 'Sign in'), h('p', { class: 'muted', style: { margin: 0 } }, setup ? 'This is the owner account. It sees every brand, and you can invite others later.' : 'Your lists, emails and automations are where you left them.')),
     field('Email', input('', (x) => { v.email = x; }, { type: 'email', autocomplete: 'username', required: true })),
     field('Password', input('', (x) => { v.password = x; }, { type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true, minlength: setup ? 10 : null }), setup ? 'At least 10 characters.' : null),
     setup && mode === 'token' ? field('Setup code', input('', (x) => { v.setup_token = x; }, { type: 'password', autocomplete: 'off', required: true }), 'The SETUP_TOKEN value from the server settings.') : null,
     setup && mode === 'blocked' ? h('div', { class: 'note warn' }, 'This copy is reachable from the internet, so first-time setup is locked. Set SETUP_TOKEN in the server environment, restart, then come back.') : null,
-    h('button', { class: 'btn primary', type: 'submit', disabled: setup && mode === 'blocked' }, setup ? 'Create account' : 'Sign in'),
+    h('button', { class: 'btn primary', type: 'submit', disabled: setup && mode === 'blocked' }, setup ? 'Create account and continue' : 'Sign in'),
     setup ? null : h('small', {}, 'Forgot your password? Ask the owner for a new-password link (Logins page). If you are the owner, see "Locked out" in the install guide.')));
   root.querySelector('input').focus();
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (2026-12-02)
+
+**New**
+- Automatic backups. Once a day the app writes a complete, checked copy of the database, `secret.key` and the uploads into `backups/` in the data folder and keeps the newest 7 (`BACKUP_KEEP`, `BACKUP_DAILY=off`). An older copy is removed only after a new one passes its check. A failed backup is recorded and tried again an hour later; it never stops sending.
+- The owner can download the newest backup as one `.tar.gz` file (`/api/admin/backups/latest.tar.gz`), see the list (`GET /api/admin/backups`) and take one on demand (`POST /api/admin/backups`). Team members cannot.
+- `/api/health` reports `last_backup`.
+
+**Changed**
+- `node server/cli.js backup` uses the same routine. A copy that fails its check is now deleted instead of being left in place.
+
 ## 0.2.0 (2026-12-02)
 
 Back up before updating. The database updates itself on first start and cannot be opened by 0.1 afterwards.

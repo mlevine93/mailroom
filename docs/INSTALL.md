@@ -147,16 +147,29 @@ Moving from another tool? See [Moving from another tool](../README.md#moving-fro
 
 Everything is in the data folder (`/data` on Railway). **Back up the whole folder, never single files**: recent changes live in `mailroom.db-wal` until the app stops cleanly, so a copy of `mailroom.db` on its own can be missing data or even empty. The folder also holds `secret.key` (without it, saved sending keys can no longer be read and tracked links in emails already sent stop working) and `uploads/` (pictures used in your emails). If you set `APP_SECRET` instead, keep a copy of that value: it replaces `secret.key`. If you set `MAILROOM_DB`, back up that file's folder too.
 
-The safest way, which works while the app is running:
+### Automatic daily copies
+
+The app backs itself up. About once a day the background worker writes one complete, checked copy of the database plus `secret.key` and the uploads into a dated folder: `backups/backup-YYYY-MM-DD-HH-MM-SS` inside the data folder (`/data/backups` on Railway). The first one is taken shortly after the app starts. The newest 7 are kept; an older one is removed only after a new one has passed its check. `BACKUP_KEEP` changes the number (1 to 60) and `BACKUP_DAILY=off` turns the job off.
+
+**These copies sit on the same disk as the live data.** They protect you from a bad update or a damaged database. They do not protect you from losing the disk, the server or the hosting account. For that, keep a copy somewhere else:
+
+- **Download it from the app.** Sign in as the owner and open `https://your-address/api/admin/backups/latest.tar.gz` in the same browser. You get the newest backup as one file. Only the owner can download it. Do this on a schedule that matches how much you can afford to lose, and keep the file private: it holds every brand's people and the key that unlocks your saved sending keys.
+- `GET /api/admin/backups` (owner, signed in) lists the backups with their time and size, and shows the reason if the last attempt failed. `/api/health` reports `last_backup`, so an uptime checker can warn you when it goes stale.
+
+To restore from a downloaded file, unpack it and follow [Restoring](#restoring) with the files inside its `backup-...` folder.
+
+### By hand
+
+A backup on demand, which works while the app is running:
 
 ```
 node server/cli.js backup /path/to/keep/backups
 ```
 
-It writes one complete, checked copy of the database plus `secret.key` and the uploads into a dated folder. Copy that folder off the machine.
+It writes the same kind of dated folder. With no folder given it goes to `backups` in the data folder, beside the daily ones. Copy that folder off the machine.
 
 - **Railway, Pro plan:** the service's **Backups** tab takes volume backups. Turn on a schedule.
-- **Railway, Hobby plan:** the Backups tab can only show and restore backups; creating one or setting a schedule needs Pro. Instead, open the service's **Console** tab and run `node server/cli.js backup`. The copy is written to `/data/backups`, which is on the same disk as the live data, so it protects you from a bad update but not from losing the disk. Copy it off Railway as well. (This command has been run on a computer, not yet in Railway's Console.)
+- **Railway, Hobby plan:** the Backups tab can only show and restore backups; creating one or setting a schedule needs Pro. The automatic daily copies above still run and land in `/data/backups` on the volume. Download one from the app regularly so a copy exists off Railway. You can also take one by hand in the service's **Console** tab. Plain `node` is not on the path there, so run `$(readlink /proc/1/exe) server/cli.js backup` (run this way on Railway on 2026-12-02).
 - **Your own server (Docker):** stop it for a few seconds, archive the volume, start it again. Own Your Email picks up where it left off.
 
   ```
@@ -213,6 +226,8 @@ When the app is told to stop, it finishes the message it is in the middle of sen
 | `ALLOW_LOCAL_LIVE` | `1` lets a brand go live on a localhost address. For development only |
 | `ALLOW_PRIVATE_SMTP` | `1` allows a mail server on a private or local address. Off by default |
 | `ALLOW_NEW_SECRET` | `1` starts with a new `secret.key` when the old one is lost. Saved sending keys must be entered again |
+| `BACKUP_DAILY` | `off` stops the automatic daily backup. Default: on |
+| `BACKUP_KEEP` | How many automatic backups to keep, 1 to 60. Default 7 |
 | `MAILROOM_DATA` | Data folder. Default `./data`; the volume on Railway |
 | `APP_SECRET` | Optional. If unset, one is made and kept in the data folder |
 | `TRUST_PROXY` | `1` behind a proxy that adds the visitor's address to `X-Forwarded-For` (the last entry is used). On by default on Railway |

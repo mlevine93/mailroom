@@ -14,6 +14,7 @@ import { tickCampaigns } from './campaigns.js';
 import { tickSender, recoverInterrupted, pruneBodies } from './sender.js';
 import { normEmail, validEmail } from './audience.js';
 import { accountRoutes, canSeeBrand } from './accounts.js';
+import { tickBackup, lastBackupAt } from './backup.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SESSION_MS = 30 * 86400e3;
@@ -59,6 +60,9 @@ export function loadConfig(env = process.env) {
     setupToken: env.SETUP_TOKEN || '',
     trustProxy: env.TRUST_PROXY === '1' || (railway && env.TRUST_PROXY !== '0'),
     tickMs: Number(env.TICK_MS) || 5000,
+    // A copy of the data is taken once a day into <data folder>/backups, and the newest few are kept.
+    backupDaily: String(env.BACKUP_DAILY || '').trim().toLowerCase() !== 'off',
+    backupKeep: Number(env.BACKUP_KEEP) >= 1 && Number(env.BACKUP_KEEP) <= 60 ? Math.floor(Number(env.BACKUP_KEEP)) : 7,
   };
 }
 
@@ -102,7 +106,10 @@ export function createApp(cfg, overrides = {}) {
   router.get('/api/health', ({ res }) => {
     const stale = app.lastTick && app.now() - app.lastTick > Math.max(60e3, cfg.tickMs * 6);
     if (stale) res.statusCode = 503;
-    return { ok: !!db.get('SELECT 1 AS ok').ok && !stale, version: VERSION, worker: stale ? 'stalled' : 'ok' };
+    // When the newest backup was taken (never where it is kept). A stale date here is worth an alert.
+    let lastBackup = null;
+    try { const at = lastBackupAt(app); lastBackup = at ? new Date(at).toISOString() : null; } catch { /* unreadable folder reads as no backup */ }
+    return { ok: !!db.get('SELECT 1 AS ok').ok && !stale, version: VERSION, worker: stale ? 'stalled' : 'ok', last_backup: lastBackup };
   }, { public: true });
   router.get('/api/session', ({ req }) => {
     const s = session(req);
@@ -164,6 +171,11 @@ export function createApp(cfg, overrides = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
     res.setHeader('Referrer-Policy', 'same-origin');
+    // With the public page switched on, a visitor who is not signed in sees it first. "/?signin" always opens the app.
+    if (req.method === 'GET' && pathname === '/' && String(cfg.landing ?? process.env.LANDING ?? '').trim().toLowerCase() === 'on' && !cookies(req)[COOKIE] && !url.searchParams.has('signin')) {
+      res.writeHead(302, { Location: '/welcome', 'Cache-Control': 'no-store' });
+      return res.end();
+    }
     const found = router.match(req.method, pathname);
     if (!found) {
       if (req.method === 'GET' && !pathname.startsWith('/api/')) {
@@ -236,6 +248,7 @@ export function createApp(cfg, overrides = {}) {
       tickFlows(app);
       await tickSender(app);
       pruneBodies(app);
+      tickBackup(app);
     } catch (e) {
       app.log('worker tick failed', e.stack || e.message);
     } finally {

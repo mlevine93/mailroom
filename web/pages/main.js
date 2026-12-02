@@ -3,23 +3,42 @@ import { avatar, newBrandDialog, rerender } from '../app.js';
 
 const stat = (value, label, sub) => h('div', { class: 'card stat' }, h('b', {}, value), h('span', {}, label), sub ? h('small', { class: 'muted' }, sub) : null);
 
+// Why each setup step matters, in one line, and where its button goes.
+const STEP = {
+  identity: ['Say who the email is from', 'Add your From address and the postal address the law requires at the bottom of marketing email.', 'settings/brand', 'Add my details'],
+  provider: ['Connect a sending service', 'A sending service delivers your email to inboxes. Resend is free to start and takes about 15 minutes.', 'settings/sending', 'Connect sending'],
+  test: ['Send yourself a test email', 'On the Sending tab, press "Send me a test email". If it lands in your inbox, sending works.', 'settings/sending', 'Send a test'],
+  people: ['Bring in your people', 'Import a CSV from the tool you use now, or add a few people by hand.', 'people', 'Add people'],
+  write: ['Write your first campaign', 'One email to one list. In test mode it is written to the Outbox and reaches no one.', 'campaigns', 'Write a campaign'],
+  live: ['Go live', 'When the practice run looks right, switch this brand from test mode to live.', 'settings/sending', 'Review and go live'],
+};
+
 export async function homePage() {
-  const d = await api('GET', B('/dashboard'));
+  const [d, tests] = await Promise.all([api('GET', B('/dashboard')), api('GET', B('/messages?status=sent&kind=test&channel=email&page=1')).catch(() => ({ total: 0 }))]);
   const b = state.brand;
   const m = d.messages;
   const out = (m.sent || 0) + (m.dry || 0);
-  const todo = d.checklist.filter((c) => !c.done);
+  const was = Object.fromEntries(d.checklist.map((c) => [c.key, c.done]));
+  const steps = [['identity', was.identity], ['provider', was.provider], ['test', (tests.total || 0) > 0], ['people', was.people], ['write', d.counts.campaigns > 0], ['live', was.live]]
+    .map(([key, done]) => ({ key, done: !!done, title: STEP[key][0], why: STEP[key][1], to: STEP[key][2], cta: STEP[key][3] }));
+  const todo = steps.filter((c) => !c.done);
+  const doneCount = steps.length - todo.length;
   const days = [];
   const byDay = Object.fromEntries(d.daily.map((x) => [x.day, x]));
   for (let i = 29; i >= 0; i--) days.push(byDay[d.today - i] || { sent: 0, dry: 0 });
   const max = Math.max(1, ...days.map((x) => (x.sent || 0) + (x.dry || 0)));
   return h('div', { class: 'stack' },
-    pagehead(b.name, 'The last 30 days.',
-      h('a', { class: 'btn', href: link('campaigns') }, icon('send'), 'New campaign'), h('a', { class: 'btn primary', href: link('flows') }, icon('flow'), 'Automations')),
-    todo.length ? h('div', { class: 'card' }, h('h2', {}, `Getting ${b.name} ready`),
-      h('ul', { class: 'plain checklist' }, d.checklist.map((c) => h('li', {}, h('span', { class: 'dot' + (c.done ? ' done' : '') }, c.done ? '✓' : ''),
-        h('span', { class: 'grow', style: c.done ? { color: 'var(--ink-3)', textDecoration: 'line-through' } : null }, c.label),
-        c.done ? null : h('a', { class: 'btn small', href: link(c.to) }, 'Do this'))))) : null,
+    pagehead(b.name, todo.length ? `${doneCount} of ${steps.length} setup steps done.` : 'The last 30 days.',
+      todo.length ? null : h('a', { class: 'btn', href: link('flows') }, icon('flow'), 'Automations'), todo.length ? null : h('a', { class: 'btn primary', href: link('campaigns') }, icon('send'), 'New campaign')),
+    todo.length ? h('section', { class: 'next', 'aria-label': 'What to do next' },
+      h('span', { class: 'eyebrow' }, `Next: step ${steps.indexOf(todo[0]) + 1} of ${steps.length}`),
+      h('h2', {}, todo[0].title), h('p', {}, todo[0].why),
+      h('a', { class: 'btn primary big', href: link(todo[0].to) }, todo[0].cta),
+      h('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Setup progress', 'aria-valuemin': '0', 'aria-valuemax': String(steps.length), 'aria-valuenow': String(doneCount) }, h('span', { style: { width: Math.round((100 * doneCount) / steps.length) + '%' } }))) : null,
+    todo.length ? h('div', { class: 'card' }, h('h2', {}, 'All the steps'),
+      h('ul', { class: 'plain steps' }, steps.map((c) => h('li', {}, h('span', { class: 'dot' + (c.done ? ' done' : ''), 'aria-hidden': 'true' }, c.done ? '✓' : ''),
+        h('span', { class: 'grow' + (c.done ? ' done-text' : '') }, c.title, c.done ? h('span', { class: 'sr' }, ' (done)') : null),
+        c.done ? null : h('a', { class: 'btn small', href: link(c.to), 'aria-label': `${c.cta}: ${c.title}` }, c.cta))))) : null,
     h('div', { class: 'grid cols-4' },
       stat(num(m.sent), 'Emails sent', m.dry ? `plus ${num(m.dry)} written in test mode` : null),
       stat(pct(m.opened, m.sent), 'Opened', `${num(m.opened)} people`),
@@ -60,8 +79,8 @@ function importBrandButton() {
 export async function brandsPage() {
   const brands = state.brands;
   if (!brands.length) {
-    return h('div', { class: 'stack' }, pagehead('Welcome to Own Your Email', 'Start by adding the first business you send email for.'),
-      h('div', { class: 'card' }, empty('No brands yet', 'A brand is one business: its own subscribers, emails, colors and From address.', h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { class: 'btn primary', onclick: newBrandDialog }, icon('plus'), 'Add your first brand'), importBrandButton()))));
+    return h('div', { class: 'stack' }, pagehead('Welcome to Own Your Email', 'Start by adding the first business you send email for. It takes a minute.'),
+      h('div', { class: 'card' }, empty('Add your first brand', 'A brand is one business: its own subscribers, emails, colors and From address. It starts in test mode, so nothing reaches a customer until you say so.', h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { class: 'btn primary', onclick: newBrandDialog }, icon('plus'), 'Add your first brand'), importBrandButton()))));
   }
   return h('div', { class: 'stack' },
     pagehead('All brands', 'Each one keeps its own people, emails and sending address.', importBrandButton(), h('button', { class: 'btn primary', onclick: newBrandDialog }, icon('plus'), 'Add a brand')),
