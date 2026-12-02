@@ -155,7 +155,8 @@ node server/cli.js backup /path/to/keep/backups
 
 It writes one complete, checked copy of the database plus `secret.key` and the uploads into a dated folder. Copy that folder off the machine.
 
-- **Railway:** the service's **Backups** tab takes volume backups. Turn on a schedule.
+- **Railway, Pro plan:** the service's **Backups** tab takes volume backups. Turn on a schedule.
+- **Railway, Hobby plan:** the Backups tab can only show and restore backups; creating one or setting a schedule needs Pro. Instead, open the service's **Console** tab and run `node server/cli.js backup`. The copy is written to `/data/backups`, which is on the same disk as the live data, so it protects you from a bad update but not from losing the disk. Copy it off Railway as well. (This command has been run on a computer, not yet in Railway's Console.)
 - **Your own server (Docker):** stop it for a few seconds, archive the volume, start it again. Own Your Email picks up where it left off.
 
   ```

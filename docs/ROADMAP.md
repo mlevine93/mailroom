@@ -25,7 +25,7 @@ Built in phases so each one can be checked before the next starts. Status words:
 
 ## Phase 2: first real brand
 
-- Put it online (host, `PUBLIC_URL`, persistent disk, backups, uptime check). Online on Railway since 2026-12-01; backups schedule and uptime check still to set.
+- Put it online (host, `PUBLIC_URL`, persistent disk, backups, uptime check). Online on Railway since 2026-12-01; no backup on Railway yet (its own backups need the Pro plan; on Hobby use `node server/cli.js backup` from the Console) and uptime check still to set.
 - Sending domain set up and verified with the chosen service.
 - Rebuild the first brand's automations from its current tool, in test mode, and compare output email by email.
 - Point the site's event calls at Own Your Email, go live, switch the old tool off.
