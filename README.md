@@ -122,4 +122,12 @@ await fetch("https://mail.example.com/api/v1/identify", {
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Made by Mack Levine, one of several projects he is releasing as open source.
+[Functional Source License 1.1, MIT future license](LICENSE) (FSL-1.1-MIT). In plain terms:
+
+- **Free to use** for your own businesses, to self-host, to change, and to set up for a client who runs it themselves.
+- **Not allowed:** selling Mailroom, or a copy of it, as a competing hosted email service.
+- **Each version becomes MIT two years after it is released**, with no restrictions at all.
+
+Version 0.1.0 (commit `057b561` and earlier) was released under MIT and stays MIT.
+
+Made by Mack Levine.
