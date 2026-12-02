@@ -2,7 +2,7 @@
 :root {
   --ink: #15181c; --ink-2: #414856; --line: #dcd9d1;
   --canvas: #f6f5f1; --surface: #ffffff;
-  --accent: #1f4fd8; --accent-dark: #1a41b3; --accent-ink: #ffffff;
+  --accent: #ffd43b; --accent-dark: #ffc60a; --accent-ink: #1c1917; --focus: #1f4fd8;
   --radius: 14px;
   --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
 }
@@ -11,9 +11,9 @@ html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 body { margin: 0; background: var(--canvas); color: var(--ink); font: 17px/1.6 var(--font); -webkit-font-smoothing: antialiased; }
 img { display: block; max-width: 100%; height: auto; }
-a { color: var(--accent); text-underline-offset: 3px; }
-a:hover { color: var(--accent-dark); }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+a { color: inherit; text-underline-offset: 3px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
 h1, h2, h3 { margin: 0; line-height: 1.15; letter-spacing: -.02em; }
 h1 { font-size: clamp(40px, 8vw, 76px); font-weight: 800; }
 h2 { font-size: clamp(26px, 4.2vw, 38px); font-weight: 750; margin-bottom: 20px; }
@@ -46,8 +46,8 @@ section.wrap { padding-left: 22px; padding-right: 22px; }
 .eyebrow { display: inline-block; margin: 0 0 18px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-2); font-size: 14px; font-weight: 600; }
 .lede { max-width: 640px; margin: 20px auto 28px; font-size: clamp(18px, 2.4vw, 22px); color: var(--ink-2); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 22px; margin-bottom: 12px; }
-.btn { display: inline-block; background: var(--accent); color: var(--accent-ink); font-weight: 750; font-size: 18px; text-decoration: none; padding: 15px 26px; border: 2px solid var(--accent); border-radius: 12px; }
-.btn:hover { background: var(--accent-dark); border-color: var(--accent-dark); color: var(--accent-ink); }
+.btn { display: inline-block; background: var(--accent); color: var(--accent-ink); font-weight: 750; font-size: 18px; text-decoration: none; padding: 15px 26px; border: 2px solid var(--accent-ink); border-radius: 12px; }
+.btn:hover { background: var(--accent-dark); color: var(--accent-ink); }
 .plain { font-weight: 650; }
 .note { color: var(--ink-2); font-size: 15px; }
 .caption { color: var(--ink-2); font-size: 14px; margin-top: 12px; }

@@ -187,7 +187,7 @@ export function publicRoutes(r, app) {
   r.get('/welcome/shots/:name', ({ params, res }) => {
     const name = String(params.name);
     if (!LANDING_SHOTS.includes(name)) fail(404, 'Not found.');
-    return landingFile(res, path.join(repoRoot, 'docs', 'screenshots', name), 'image/jpeg', 'public, max-age=3600');
+    return landingFile(res, path.join(repoRoot, 'site', 'shots', name), 'image/jpeg', 'public, max-age=3600');
   }, { public: true, limit: [3000, 60e3] });
 
   // ---- images uploaded in the editor ----
