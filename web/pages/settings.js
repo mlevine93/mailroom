@@ -8,6 +8,8 @@ const BODY_SIZES = [9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18, 20];
 const TABS = [['brand', 'Brand'], ['look', 'Look and signatures'], ['sending', 'Sending'], ['texts', 'Text messages'], ['site', 'Your website'], ['account', 'Blocked and account']];
 // Which tab is open survives a save (the page redraws) but not a move to another page.
 let memo = { hash: '', tab: 'brand' };
+// Edits not saved yet, carried through one redraw of the page so saving or changing one card never discards another.
+let kept = null;
 
 export async function settingsPage(args = []) {
   const b = state.brand;
@@ -15,12 +17,19 @@ export async function settingsPage(args = []) {
   const [keys, sup] = await Promise.all([api('GET', B('/keys')), api('GET', B('/suppressions'))]);
   const v = { name: b.name, from_name: b.from_name, from_email: b.from_email, reply_to: b.reply_to, postal_address: b.postal_address, website: b.website, logo_url: b.logo_url, theme: { ...b.theme } };
   let saved = JSON.stringify(v);
+  const held = kept?.brand === b.id ? kept : {};
+  kept = null;
+  if (held.v) Object.assign(v, held.v);
   // The sending and text cards keep their own drafts; `snap` holds what each looked like when last saved.
   const snap = {};
   const changed = (key, draft) => key in snap && snap[key] !== JSON.stringify(draft);
+  const redraw = () => {
+    kept = { brand: b.id, v: saved !== JSON.stringify(v) ? v : null, pv: changed('pv', pv) ? pv : null, sv: changed('sv', sv) ? sv : null };
+    return rerender();
+  };
   setDirty(() => saved !== JSON.stringify(v) || changed('pv', pv) || changed('sv', sv));
   // Saving one card must not throw away edits typed into another.
-  const reload = async () => { if (saved !== JSON.stringify(v)) { await api('PATCH', B(''), v); saved = JSON.stringify(v); } await loadBrands(); if (changed('pv', pv) || changed('sv', sv)) return; rerender(); };
+  const reload = async () => { if (saved !== JSON.stringify(v)) { await api('PATCH', B(''), v); saved = JSON.stringify(v); } await loadBrands(); redraw(); };
 
   // look preview
   const frame = h('iframe', { sandbox: '', title: 'Sample email', style: { width: '100%', height: '430px', border: '1px solid var(--line)', borderRadius: '10px' } });
@@ -35,6 +44,8 @@ export async function settingsPage(args = []) {
   // sending service
   const P = state.meta.providers;
   const pv = { provider: b.provider, provider_config: { ...b.provider_config }, rate_per_min: b.rate_per_min, track_opens: b.track_opens, track_clicks: b.track_clicks };
+  snap.pv = JSON.stringify(pv);
+  if (held.pv) Object.assign(pv, held.pv);
   const provBox = h('div', { class: 'stack' });
   const LABEL = { api_key: 'API key', host: 'Mail server (host)', port: 'Port', secure: 'Security', user: 'Username', pass: 'Password or app password' };
   function drawProvider() {
@@ -63,13 +74,15 @@ export async function settingsPage(args = []) {
           const r = await api('POST', B('/test-send'), { to: state.email, marketing: false, content: { subject: `It works: ${b.name} can send email`, mode: 'blocks', blocks: [{ type: 'text', text: 'This is a test from your own email app. If you are reading it in your inbox, sending is set up correctly.' }] } });
           if (r.message.status === 'sent') toast(`Sent to ${state.email}. Check your inbox (and the spam folder, the first time).`); else toast(`It did not send: ${r.message.reason}`, true);
         }) }, 'Send me a test email') : null,
-        h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), pv); snap.pv = JSON.stringify(pv); toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
+        h('button', { class: 'btn primary', onclick: act(async () => { const sent = JSON.stringify(pv); await api('PATCH', B(''), pv); snap.pv = sent; toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
   }
   drawProvider();
 
   // text messages
   const SP = state.meta.sms_providers || {};
   const sv = { sms_provider: b.sms_provider || 'none', sms_config: { ...(b.sms_config || {}) }, sms_settings: { ...b.sms_settings } };
+  snap.sv = JSON.stringify(sv);
+  if (held.sv) Object.assign(sv, held.sv);
   const smsBox = h('div', { class: 'stack' });
   const ZONES = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'America/Toronto', 'America/Vancouver', 'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Australia/Sydney'];
   const hours = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((n) => [n, n === 0 ? 'midnight' : n === 12 ? 'noon' : n < 12 ? `${n} am` : `${n - 12} pm`]);
@@ -94,7 +107,7 @@ export async function settingsPage(args = []) {
       h('div', { class: 'grid cols-2' },
         field('Fastest pace (texts per minute)', input(sv.sms_settings.rate_per_min, (x) => { sv.sms_settings.rate_per_min = Number(x) || 30; }, { type: 'number', min: 1, max: 600 })),
         field('Country code for numbers typed without one', input(sv.sms_settings.country, (x) => { sv.sms_settings.country = x; }, { inputmode: 'numeric' }), '1 is the US and Canada.')),
-      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), sv); snap.sv = JSON.stringify(sv); toast('Text message settings saved.'); await reload(); }) }, 'Save text settings'))].filter(Boolean));
+      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { const sent = JSON.stringify(sv); await api('PATCH', B(''), sv); snap.sv = sent; toast('Text message settings saved.'); await reload(); }) }, 'Save text settings'))].filter(Boolean));
   }
   drawSms();
 
@@ -151,7 +164,7 @@ await fetch("${base}/api/v1/identify", {
     const m = modal({
       title: 'Add addresses that must never be emailed',
       body: h('div', { class: 'stack' }, h('p', { class: 'muted' }, 'Paste one address per line, or an exported suppression list from another tool. They are blocked for this brand, whatever list they are on.'), textarea('', (x) => { text = x; }, { rows: 8, 'aria-label': 'Addresses' })),
-      actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: act(async () => { const r = await api('POST', B('/suppressions/import'), { text }); m.close(); toast(`${num(r.added)} addresses blocked.`); rerender(); }) }, 'Block these')],
+      actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: act(async () => { const r = await api('POST', B('/suppressions/import'), { text }); m.close(); toast(`${num(r.added)} addresses blocked.`); redraw(); }) }, 'Block these')],
     });
   };
   const changePassword = () => {
@@ -219,8 +232,6 @@ await fetch("${base}/api/v1/identify", {
   }
   const panel = (key, ...children) => (panels[key] = h('div', { class: 'tabpanel stack', role: 'tabpanel', id: 'panel-' + key, 'aria-labelledby': 'tab-' + key, hidden: key === memo.tab ? null : '' }, children));
 
-  snap.pv = JSON.stringify(pv);
-  snap.sv = JSON.stringify(sv);
   return h('div', { class: 'stack' },
     h('div', { class: 'pagehead' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, `Everything here applies to ${b.name} only.`))),
     h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Settings sections' }, tabButtons),
@@ -257,7 +268,7 @@ await fetch("${base}/api/v1/identify", {
     panel('site', h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your website'), state.role === 'owner' ? h('button', { class: 'btn', onclick: newKey }, icon('plus'), 'New key') : null),
       h('p', { class: 'muted', style: { margin: 0 } }, 'Your site or scripts tell Own Your Email when someone signs up, buys or cancels. Each key works for this brand only.'),
       keys.keys.length ? h('table', {}, h('tbody', {}, keys.keys.map((k) => h('tr', {}, h('td', {}, h('b', {}, k.name)), h('td', { class: 'mono' }, k.prefix + '…'), h('td', {}, k.last_used_at ? `last used ${when(k.last_used_at)}` : 'never used'),
-        h('td', { style: { textAlign: 'right' } }, state.role !== 'owner' ? null : h('button', { class: 'btn small danger', onclick: act(async () => { if (await confirmBox('Remove this key?', 'Anything still using it stops working straight away.', { label: 'Remove key', danger: true })) { await api('DELETE', B('/keys/' + k.id)); rerender(); } }) }, 'Remove')))))) : null,
+        h('td', { style: { textAlign: 'right' } }, state.role !== 'owner' ? null : h('button', { class: 'btn small danger', onclick: act(async () => { if (await confirmBox('Remove this key?', 'Anything still using it stops working straight away.', { label: 'Remove key', danger: true })) { await api('DELETE', B('/keys/' + k.id)); redraw(); } }) }, 'Remove')))))) : null,
       h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Show example code'), h('pre', { class: 'snip' }, snippet)))),
     panel('account',
       h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Never email these'), h('button', { class: 'btn small', onclick: supImport }, 'Add addresses')),
