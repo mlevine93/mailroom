@@ -103,7 +103,7 @@ export function createApp(cfg, overrides = {}) {
     if (mode === 'blocked') fail(403, 'Set SETUP_TOKEN in the server environment, restart, and enter that code here.');
     // Both the connection and the address typed in the browser must be this machine (a look-alike hostname pointed at 127.0.0.1 does not count).
     const hostName = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
-    if (mode === 'local' && (!isLoopback(req) || !['localhost', '127.0.0.1', '[::1]'].includes(hostName))) fail(403, 'First-time setup must be done from the computer Mailroom is running on, at its localhost address.');
+    if (mode === 'local' && (!isLoopback(req) || !['localhost', '127.0.0.1', '[::1]'].includes(hostName))) fail(403, 'First-time setup must be done from the computer Own Your Email is running on, at its localhost address.');
     if (mode === 'token') {
       const a = Buffer.from(sha(String(body.setup_token || ''))); const b = Buffer.from(sha(cfg.setupToken));
       if (!crypto.timingSafeEqual(a, b)) fail(403, 'That setup code is not right.');
@@ -244,7 +244,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const cfg = loadConfig();
   const instance = createApp(cfg);
   instance.start().then(() => {
-    console.log(`Mailroom is running at ${cfg.publicUrl}  (data: ${cfg.dataDir})`);
+    console.log(`Own Your Email is running at ${cfg.publicUrl}  (data: ${cfg.dataDir})`);
     if (cfg.isLocal) console.log('Running locally: brands stay in test mode until PUBLIC_URL points at a public address.');
   });
   const bye = () => instance.stop().finally(() => process.exit(0));

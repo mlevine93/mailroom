@@ -1,4 +1,4 @@
-# Mailroom
+# Own Your Email
 
 Self-hosted email marketing for people who run more than one business. Lists, segments, campaigns and automations, with each brand kept fully separate: its own subscribers, look, From address and sending service.
 
@@ -37,7 +37,7 @@ It is one Node program with no dependencies to install. The database is a single
 - **Consent built in.** Marketing email only goes to people who opted in. Unsubscribe link and one-click unsubscribe header on every marketing email. Hard bounces and spam reports block the address for good.
 - **Test mode.** Every brand starts in test mode: the whole system runs, but emails are written to an Outbox instead of being sent. Going live is a deliberate switch.
 - **Sign-up forms** you can link to or embed, and a small **API** for your website.
-- **Sending** through [Resend](https://resend.com) or any SMTP service (Brevo, SMTP2GO, your own mailbox). Mailroom decides what to send and when; the service delivers it. See [docs/SENDING.md](docs/SENDING.md) for free options and setup.
+- **Sending** through [Resend](https://resend.com) or any SMTP service (Brevo, SMTP2GO, your own mailbox). Own Your Email decides what to send and when; the service delivers it. See [docs/SENDING.md](docs/SENDING.md) for free options and setup.
 
 ## Run it
 
@@ -91,7 +91,7 @@ await fetch("https://mail.example.com/api/v1/identify", {
 2. Export your suppression list (unsubscribes, bounces, complaints) and add it under Settings → Never email these.
 3. Rebuild each automation. Pasted HTML works as is, and common tag names from other tools (`{{ person.first_name }}`, `{{ event.x }}`, `{% unsubscribe %}`) are understood.
 4. Keep the brand in test mode, trigger each automation with a test person, and read the result in the Outbox.
-5. Point your site's calls at Mailroom, switch the brand to live, then turn the old tool's automations off. Do not run both live at once or people get every email twice.
+5. Point your site's calls at Own Your Email, switch the brand to live, then turn the old tool's automations off. Do not run both live at once or people get every email twice.
 
 ## How it is put together
 
@@ -111,7 +111,7 @@ await fetch("https://mail.example.com/api/v1/identify", {
 ## Things to know
 
 - Open counts are approximate everywhere. Apple Mail and some security scanners load images on their own.
-- You are responsible for only emailing people who agreed to it, and for the laws where your subscribers live (CAN-SPAM, GDPR, CASL and others). Mailroom gives you the mechanics; it is not legal advice.
+- You are responsible for only emailing people who agreed to it, and for the laws where your subscribers live (CAN-SPAM, GDPR, CASL and others). Own Your Email gives you the mechanics; it is not legal advice.
 - One process, one SQLite file. That is plenty for small and mid-sized lists and it is the whole point: nothing else to run.
 
 ## Help and contributing
@@ -125,7 +125,7 @@ await fetch("https://mail.example.com/api/v1/identify", {
 [Functional Source License 1.1, MIT future license](LICENSE) (FSL-1.1-MIT). In plain terms:
 
 - **Free to use** for your own businesses, to self-host, to change, and to set up for a client who runs it themselves.
-- **Not allowed:** selling Mailroom, or a copy of it, as a competing hosted email service.
+- **Not allowed:** selling Own Your Email, or a copy of it, as a competing hosted email service.
 - **Each version becomes MIT two years after it is released**, with no restrictions at all.
 
 Version 0.1.0 (commit `057b561` and earlier) was released under MIT and stays MIT.

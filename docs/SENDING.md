@@ -1,6 +1,6 @@
 # Connect a sending service
 
-Mailroom decides who gets which email and when. A sending service carries each email to the inbox. You need one because Gmail, Yahoo and Outlook judge mail partly by the sending server's track record, and a new server has none, so its mail goes to spam. Most hosts also block mail ports to stop spammers.
+Own Your Email decides who gets which email and when. A sending service carries each email to the inbox. You need one because Gmail, Yahoo and Outlook judge mail partly by the sending server's track record, and a new server has none, so its mail goes to spam. Most hosts also block mail ports to stop spammers.
 
 Each brand has its own sending settings. Give each business its own sending domain (and ideally its own account), so a problem at one cannot drag down the other's delivery.
 
@@ -8,7 +8,7 @@ Each brand has its own sending settings. Give each business its own sending doma
 
 Free plans as of December 2026. They change, so check each provider's own page before you rely on these numbers.
 
-| Service | Free plan | How Mailroom connects | Works on Railway Hobby? |
+| Service | Free plan | How Own Your Email connects | Works on Railway Hobby? |
 |---|---|---|---|
 | **[Resend](https://resend.com)** (recommended) | 3,000 emails a month, 100 a day ([limits](https://resend.com/docs/knowledge-base/resend-sending-limits)) | Built-in Resend option (HTTPS) | Yes |
 | [Brevo](https://www.brevo.com/free-smtp-server/) | 300 emails a day; free-plan emails carry a "Sent with Brevo" footer ([limits](https://help.brevo.com/hc/en-us/articles/208580669)) | SMTP | No |
@@ -40,24 +40,24 @@ Gmail and Yahoo require a DMARC record from bulk senders. Add one TXT record on 
 
 If `_dmarc` already exists, leave it alone.
 
-### 3. Key into Mailroom
+### 3. Key into Own Your Email
 
 1. In Resend: **API Keys** → **Create API Key**, permission **Sending access**, limited to your domain. Copy it; it starts with `re_`.
-2. In Mailroom: open the brand → **Settings** → **Sending**. Service **Resend**, paste the key, save.
+2. In Own Your Email: open the brand → **Settings** → **Sending**. Service **Resend**, paste the key, save.
 3. Set the brand's From address to an address on the verified domain, such as `hello@mail.yourbusiness.com`.
-4. Click **Check my domain**. All three should show **Found**: SPF (Mailroom also looks on the `send.` subdomain where Resend puts it), DKIM (selector `resend`), and DMARC (the record on your main domain covers the subdomain).
+4. Click **Check my domain**. All three should show **Found**: SPF (Own Your Email also looks on the `send.` subdomain where Resend puts it), DKIM (selector `resend`), and DMARC (the record on your main domain covers the subdomain).
 
 ### 4. Bounces and spam reports (strongly recommended)
 
-Without this, Mailroom keeps emailing addresses that bounce or people who marked you as spam, and the provider may suspend you.
+Without this, Own Your Email keeps emailing addresses that bounce or people who marked you as spam, and the provider may suspend you.
 
-1. In Mailroom → Settings → Sending → **Bounces and spam reports**, copy the webhook address.
+1. In Own Your Email → Settings → Sending → **Bounces and spam reports**, copy the webhook address.
 2. In Resend: **Webhooks** → **Add Webhook**, paste the address, tick `email.bounced`, `email.complained` and `email.delivered`.
-3. Copy Resend's signing secret (`whsec_…`) into Mailroom and save.
+3. Copy Resend's signing secret (`whsec_…`) into Own Your Email and save.
 
 ## SMTP services (Brevo, SMTP2GO, your mailbox)
 
-In Mailroom → Settings → Sending, choose **SMTP** and enter what the provider gives you:
+In Own Your Email → Settings → Sending, choose **SMTP** and enter what the provider gives you:
 
 | | Host | Port | Security | User / password |
 |---|---|---|---|---|
@@ -67,7 +67,7 @@ In Mailroom → Settings → Sending, choose **SMTP** and enter what the provide
 
 Then verify your domain in the provider's dashboard (its own SPF and DKIM records), add DMARC as above, and run **Check my domain**.
 
-SMTP has no bounce webhook in Mailroom yet. Watch the provider's dashboard for bounces and add those addresses under Settings → Never email these.
+SMTP has no bounce webhook in Own Your Email yet. Watch the provider's dashboard for bounces and add those addresses under Settings → Never email these.
 
 ## Before you go live
 
@@ -85,5 +85,5 @@ Then: Settings → Sending → **Go live**.
 
 - Only email people who signed up. Never import a bought list.
 - Start small on a new domain: a few dozen emails a day for the first week or two, then more.
-- Keep the unsubscribe link easy to find. Mailroom adds a one-click unsubscribe header for Gmail and Yahoo on its own.
+- Keep the unsubscribe link easy to find. Own Your Email adds a one-click unsubscribe header for Gmail and Yahoo on its own.
 - Remove people who have not opened anything in six months or more.

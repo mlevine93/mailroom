@@ -216,7 +216,7 @@ test('brand export / import: setup moves, people and keys do not, list links are
   assert.deepEqual([b.live, b.provider, b.slug], [0, 'none', 'acme']);
   assert.equal(importBrand(t.app, file).id > r.id, true);
   assert.equal(t.app.db.get('SELECT slug FROM brands ORDER BY id DESC LIMIT 1').slug, 'acme-2', 'a second import gets its own short name');
-  assert.throws(() => importBrand(t.app, { format: 'other' }), /not a Mailroom brand file/);
+  assert.throws(() => importBrand(t.app, { format: 'other' }), /not an Own Your Email brand file/);
 });
 
 test('railway settings: needs a disk, listens publicly, uses its address and proxy', async () => {

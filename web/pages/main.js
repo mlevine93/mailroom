@@ -47,7 +47,7 @@ function importBrandButton() {
     e.target.value = '';
     if (!f) return;
     let data;
-    try { data = JSON.parse(await f.text()); } catch { throw new Error('That file is not a Mailroom brand file.'); }
+    try { data = JSON.parse(await f.text()); } catch { throw new Error('That file is not an Own Your Email brand file.'); }
     const r = await api('POST', '/api/admin/brands/import', data);
     toast(`Imported: ${r.lists} lists, ${r.flows} automations (switched off).`);
     const { loadBrands } = await import('../app.js');
@@ -60,7 +60,7 @@ function importBrandButton() {
 export async function brandsPage() {
   const brands = state.brands;
   if (!brands.length) {
-    return h('div', { class: 'stack' }, pagehead('Welcome to Mailroom', 'Start by adding the first business you send email for.'),
+    return h('div', { class: 'stack' }, pagehead('Welcome to Own Your Email', 'Start by adding the first business you send email for.'),
       h('div', { class: 'card' }, empty('No brands yet', 'A brand is one business: its own subscribers, emails, colors and From address.', h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { class: 'btn primary', onclick: newBrandDialog }, icon('plus'), 'Add your first brand'), importBrandButton()))));
   }
   return h('div', { class: 'stack' },
@@ -138,7 +138,7 @@ export async function formsPage() {
   return h('div', { class: 'stack' },
     pagehead('Sign-up forms', 'A hosted page you can link to or embed. Everyone who signs up gives consent and joins a list, which can start an automation.',
       h('button', { class: 'btn primary', disabled: !lists.length, onclick: () => edit(null) }, icon('plus'), 'New form')),
-    state.meta.local ? h('div', { class: 'note warn' }, 'This copy of Mailroom runs on your own computer, so these links only work for you until it is put online.') : null,
+    state.meta.local ? h('div', { class: 'note warn' }, 'This copy of Own Your Email runs on your own computer, so these links only work for you until it is put online.') : null,
     forms.length ? h('div', { class: 'grid cols-2' }, forms.map((f) => h('div', { class: 'card stack' },
       h('div', { class: 'row' }, h('h2', { class: 'grow' }, f.name), h('span', { class: 'pill' }, `Adds to ${f.list_name}`)),
       h('div', { class: 'row' }, h('a', { class: 'btn small', href: f.url, target: '_blank', rel: 'noopener' }, 'Open form'), h('button', { class: 'btn small', onclick: () => copy(f.url) }, icon('copy'), 'Copy link'),

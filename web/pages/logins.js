@@ -108,7 +108,7 @@ export async function joinScreen(root, token, done) {
   });
   fill(root, h('form', { class: 'card stack', onsubmit: submit },
     h('div', {}, h('h1', {}, reset ? 'Choose a new password' : `Welcome${info.name ? ', ' + info.name : ''}`),
-      h('p', { class: 'muted' }, reset ? `For ${info.email}. You'll be signed out everywhere else.` : 'Set up your login for Mailroom.')),
+      h('p', { class: 'muted' }, reset ? `For ${info.email}. You'll be signed out everywhere else.` : 'Set up your login for Own Your Email.')),
     reset ? null : field('Your name', input(v.name, (x) => { v.name = x; }, { autocomplete: 'name' })),
     reset ? null : field('Email', input('', (x) => { v.email = x; }, { type: 'email', autocomplete: 'username', required: true })),
     field('Password', input('', (x) => { v.password = x; }, { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), 'At least 10 characters.'),

@@ -1,4 +1,4 @@
-# Mailroom has no dependencies to install: copy the code and run it.
+# Own Your Email has no dependencies to install: copy the code and run it.
 # Build from the project folder: docker build -f docker/Dockerfile -t mailroom .
 # It lives in docker/ so that Railway, which uses a Dockerfile at the root when it finds one, keeps its own Node build.
 FROM node:24-alpine

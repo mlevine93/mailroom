@@ -83,7 +83,7 @@ export function adminRoutes(r, app) {
 
   r.get(B, ({ brand }) => ({ brand: brandOut(app, brand) }));
 
-  // Copy a brand's setup (no people, no keys) to another Mailroom.
+  // Copy a brand's setup (no people, no keys) to another install.
   r.get(`${B}/export`, ({ brand, res }) => {
     const body = JSON.stringify(exportBrand(app, brand.id), null, 1);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="${brand.slug}.mailroom.json"`, 'Cache-Control': 'no-store' });

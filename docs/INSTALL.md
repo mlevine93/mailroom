@@ -1,6 +1,6 @@
-# Install Mailroom
+# Install Own Your Email
 
-Mailroom is one Node program and one SQLite file. Pick where it runs:
+Own Your Email is one Node program and one SQLite file. Pick where it runs:
 
 | Where | Cost | Good for |
 |---|---|---|
@@ -18,9 +18,9 @@ All of them need a sending service as well. Read [SENDING.md](SENDING.md) before
 About 3 minutes. You need a [Railway](https://railway.com) account.
 
 1. Click [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/akZG9w?referralCode=7CpDFq) and then **Deploy**.
-2. Railway builds Mailroom with permanent storage at `/data`, a public address, and a random `SETUP_TOKEN`. Wait until the service shows **Online** (a couple of minutes).
+2. Railway builds Own Your Email with permanent storage at `/data`, a public address, and a random `SETUP_TOKEN`. Wait until the service shows **Online** (a couple of minutes).
 3. Open the service → **Variables** → copy the value of `SETUP_TOKEN`.
-4. Open the address shown under the service name. On **Set up Mailroom**, enter your email, a password of at least 10 characters, and the `SETUP_TOKEN` value.
+4. Open the address shown under the service name. On **Set up Own Your Email**, enter your email, a password of at least 10 characters, and the `SETUP_TOKEN` value.
 
 Done. Next: [add your first brand](#after-installing).
 
@@ -39,14 +39,14 @@ Fork this repository (the **Fork** button at the top of its GitHub page). Railwa
 ### 2. Create the project
 
 1. In Railway, click **New** → **GitHub Repository** and pick your fork.
-2. Railway creates a service and starts building. The first build fails with "No disk attached". That is expected: Mailroom refuses to run without permanent storage, so nothing can be lost.
+2. Railway creates a service and starts building. The first build fails with "No disk attached". That is expected: Own Your Email refuses to run without permanent storage, so nothing can be lost.
 
 ### 3. Add permanent storage
 
 1. Right-click the service → **Attach volume**.
 2. Mount path: `/data`. Press Enter.
 
-Everything Mailroom knows lives on this volume: people, emails, history, and the secret key that protects your stored passwords.
+Everything Own Your Email knows lives on this volume: people, emails, history, and the secret key that protects your stored passwords.
 
 ### 4. Give it a public address
 
@@ -70,11 +70,11 @@ To make a random code in a terminal:
 node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))"
 ```
 
-Railway may suggest `PUBLIC_URL` and `HOST` variables it found in the code. **Do not add them.** Mailroom reads Railway's own address, and the suggested `PUBLIC_URL` (localhost) would break every link in your emails.
+Railway may suggest `PUBLIC_URL` and `HOST` variables it found in the code. **Do not add them.** Own Your Email reads Railway's own address, and the suggested `PUBLIC_URL` (localhost) would break every link in your emails.
 
 ### 6. Deploy
 
-Click **Deploy** at the top of the canvas. When it turns green, open your address. You should see **Set up Mailroom**.
+Click **Deploy** at the top of the canvas. When it turns green, open your address. You should see **Set up Own Your Email**.
 
 ### 7. Create the owner account
 
@@ -146,7 +146,7 @@ Moving from another tool? See [Moving from another tool](../README.md#moving-fro
 Everything is in the data folder (`/data` on Railway): `mailroom.db` and `secret.key`. Keep both. Without `secret.key`, saved sending keys can no longer be read and tracked links in emails already sent stop working. If you set `APP_SECRET` instead, keep a copy of that value: it replaces `secret.key`. If you set `MAILROOM_DB`, back up that file too.
 
 - **Railway:** the service's **Backups** tab takes volume backups. Turn on a schedule.
-- **Your own server (Docker):** stop it for a few seconds, archive the volume, start it again. Mailroom picks up where it left off.
+- **Your own server (Docker):** stop it for a few seconds, archive the volume, start it again. Own Your Email picks up where it left off.
 
   ```
   docker stop mailroom
@@ -154,7 +154,7 @@ Everything is in the data folder (`/data` on Railway): `mailroom.db` and `secret
   docker start mailroom
   ```
 
-  Then copy the `.tgz` file off the server. Without Docker, do the same with your data folder: stop Mailroom, copy the whole folder, start it.
+  Then copy the `.tgz` file off the server. Without Docker, do the same with your data folder: stop Own Your Email, copy the whole folder, start it.
 
 ## Updating
 

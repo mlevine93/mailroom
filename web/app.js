@@ -56,7 +56,7 @@ function shell(section, content) {
   const side = h('aside', { class: 'side' },
     b ? h('button', { class: 'brandpick', 'aria-haspopup': 'menu', onclick: (e) => brandMenu(e.currentTarget) }, avatar(b),
       h('span', { class: 'name' }, b.name, h('span', { class: 'sub' }, b.live ? 'Live' : 'Test mode')), icon('chev'))
-      : h('a', { class: 'brandpick', href: '#/brands' }, h('span', { class: 'name' }, 'Mailroom')),
+      : h('a', { class: 'brandpick', href: '#/brands' }, h('span', { class: 'name' }, 'Own Your Email')),
     b ? h('nav', { class: 'nav', 'aria-label': 'Sections' }, NAV.map(([key, label, ic]) =>
       h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === section ? 'page' : null, title: label }, icon(ic), h('span', {}, label)))) : null,
     h('div', { class: 'foot' },
@@ -117,7 +117,7 @@ function authScreen(setup, mode) {
   root.className = 'auth';
   root.replaceChildren(h('form', { class: 'card stack', onsubmit: submit },
     h('div', {}, h('div', { class: 'logo' }, (() => { const i = icon('mail'); i.style.cssText = 'width:22px;height:22px;color:#fff'; return i; })()),
-      h('h1', {}, setup ? 'Set up Mailroom' : 'Sign in'), h('p', { class: 'muted' }, setup ? 'Create the owner account. It sees every business, and you can invite others later.' : 'Welcome back.')),
+      h('h1', {}, setup ? 'Set up Own Your Email' : 'Sign in'), h('p', { class: 'muted' }, setup ? 'Create the owner account. It sees every business, and you can invite others later.' : 'Welcome back.')),
     field('Email', input('', (x) => { v.email = x; }, { type: 'email', autocomplete: 'username', required: true })),
     field('Password', input('', (x) => { v.password = x; }, { type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true, minlength: setup ? 10 : null }), setup ? 'At least 10 characters.' : null),
     setup && mode === 'token' ? field('Setup code', input('', (x) => { v.setup_token = x; }, { type: 'password', autocomplete: 'off', required: true }), 'The SETUP_TOKEN value from the server settings.') : null,
@@ -138,5 +138,5 @@ async function start() {
   window.addEventListener('hashchange', route);
   await route();
 }
-start().catch((e) => { root.textContent = 'Mailroom could not start: ' + e.message; });
+start().catch((e) => { root.textContent = 'Own Your Email could not start: ' + e.message; });
 export { toast, num };

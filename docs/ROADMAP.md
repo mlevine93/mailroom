@@ -28,7 +28,7 @@ Built in phases so each one can be checked before the next starts. Status words:
 - Put it online (host, `PUBLIC_URL`, persistent disk, backups, uptime check). Online on Railway since 2026-12-01; backups schedule and uptime check still to set.
 - Sending domain set up and verified with the chosen service.
 - Rebuild the first brand's automations from its current tool, in test mode, and compare output email by email.
-- Point the site's event calls at Mailroom, go live, switch the old tool off.
+- Point the site's event calls at Own Your Email, go live, switch the old tool off.
 - Confirm real delivery, a real unsubscribe, a real bounce.
 
 ## Phase 3: parity items people expect

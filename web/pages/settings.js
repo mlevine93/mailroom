@@ -76,7 +76,7 @@ export async function settingsPage() {
     const r = await api('POST', B('/keys'), { name: 'Website' });
     modal({ title: 'Your new key', body: h('div', { class: 'stack' }, h('p', {}, 'Copy it now. For safety it is shown only this once.'), h('pre', { class: 'snip' }, r.key), h('button', { class: 'btn', onclick: () => copy(r.key) }, icon('copy'), 'Copy key')), onClose: rerender });
   });
-  const snippet = `// Tell Mailroom something happened (starts any automation tied to that event)
+  const snippet = `// Tell Own Your Email something happened (starts any automation tied to that event)
 await fetch("${base}/api/v1/track", {
   method: "POST",
   headers: { "Authorization": "Bearer YOUR_KEY", "Content-Type": "application/json" },
@@ -174,13 +174,13 @@ await fetch("${base}/api/v1/identify", {
       sigBox),
     liveCard,
     h('div', { class: 'grid cols-2' },
-      h('div', { class: 'card stack' }, h('h2', {}, 'Sending service'), h('p', { class: 'muted', style: { margin: 0 } }, 'Mailroom decides what to send and when. A sending service does the actual delivery to inboxes.'), provBox),
+      h('div', { class: 'card stack' }, h('h2', {}, 'Sending service'), h('p', { class: 'muted', style: { margin: 0 } }, 'Own Your Email decides what to send and when. A sending service does the actual delivery to inboxes.'), provBox),
       h('div', { class: 'card stack' }, h('h2', {}, 'Is your domain set up to send?'),
         h('p', { class: 'muted', style: { margin: 0 } }, 'Three records decide whether inboxes trust mail from your address.'),
         h('div', { class: 'row' }, h('div', { class: 'grow' }, input('', (x) => { selector = x.trim(); }, { placeholder: 'DKIM selector (optional)', 'aria-label': 'DKIM selector', style: 'margin:0' })), h('button', { class: 'btn', onclick: runDns }, 'Check my domain')),
         dnsBox)),
     h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your website'), state.role === 'owner' ? h('button', { class: 'btn', onclick: newKey }, icon('plus'), 'New key') : null),
-      h('p', { class: 'muted', style: { margin: 0 } }, 'Your site or scripts tell Mailroom when someone signs up, buys or cancels. Each key works for this brand only.'),
+      h('p', { class: 'muted', style: { margin: 0 } }, 'Your site or scripts tell Own Your Email when someone signs up, buys or cancels. Each key works for this brand only.'),
       keys.keys.length ? h('table', {}, h('tbody', {}, keys.keys.map((k) => h('tr', {}, h('td', {}, h('b', {}, k.name)), h('td', { class: 'mono' }, k.prefix + '…'), h('td', {}, k.last_used_at ? `last used ${when(k.last_used_at)}` : 'never used'),
         h('td', { style: { textAlign: 'right' } }, state.role !== 'owner' ? null : h('button', { class: 'btn small danger', onclick: act(async () => { if (await confirmBox('Remove this key?', 'Anything still using it stops working straight away.', { label: 'Remove key', danger: true })) { await api('DELETE', B('/keys/' + k.id)); rerender(); } }) }, 'Remove')))))) : null,
       h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Show example code'), h('pre', { class: 'snip' }, snippet))),
@@ -190,6 +190,6 @@ await fetch("${base}/api/v1/identify", {
         sup.rows.length ? h('ul', { class: 'plain', style: { fontSize: '14px', maxHeight: '180px', overflowY: 'auto' } }, sup.rows.slice(0, 50).map((s) => h('li', { class: 'row', style: { padding: '3px 0' } }, h('span', { class: 'grow' }, s.email), h('small', {}, `${s.reason} · ${day(s.ts)}`)))) : null),
       h('div', { class: 'card stack' }, h('h2', {}, 'Account and danger zone'),
         h('div', { class: 'row' }, h('span', { class: 'grow' }, `Signed in as ${state.email}`), h('button', { class: 'btn small', onclick: changePassword }, 'Change password')),
-        h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Copy this brand\'s setup to another Mailroom (no people, no keys)'), h('a', { class: 'btn small', href: B('/export') }, 'Download')),
+        h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Copy this brand\'s setup to another install (no people, no keys)'), h('a', { class: 'btn small', href: B('/export') }, 'Download')),
         state.role !== 'owner' ? null : h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Delete this brand and all of its data'), h('button', { class: 'btn small danger', onclick: removeBrand }, 'Delete brand…')))));
 }

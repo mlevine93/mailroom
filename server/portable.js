@@ -1,4 +1,4 @@
-// Copy a brand's setup between Mailroom installs: settings, look, lists, segments, saved emails, automations and forms.
+// Copy a brand's setup between installs: settings, look, lists, segments, saved emails, automations and forms.
 // People, history, sending-service keys and API keys are never included.
 import { parse } from './db.js';
 import { rand } from './crypto.js';
@@ -93,10 +93,10 @@ export function exportBrand(app, brandId) {
 // Creates a NEW brand from an export. Automations arrive switched off and the brand arrives in test mode.
 export function importBrand(app, data) {
   const { db } = app;
-  if (!data || data.format !== FORMAT || data.version !== 1) throw Object.assign(new Error('That is not a Mailroom brand file.'), { status: 400 });
+  if (!data || data.format !== FORMAT || data.version !== 1) throw Object.assign(new Error('That is not an Own Your Email brand file.'), { status: 400 });
   for (const [k, max] of Object.entries(LIMITS)) {
     if (data[k] != null && !Array.isArray(data[k])) throw Object.assign(new Error(`The brand file's ${k} section is damaged.`), { status: 400 });
-    if ((data[k] || []).length > max) throw Object.assign(new Error(`The brand file has more ${k} than Mailroom accepts (${max}).`), { status: 400 });
+    if ((data[k] || []).length > max) throw Object.assign(new Error(`The brand file has more ${k} than Own Your Email accepts (${max}).`), { status: 400 });
   }
   const src = data.brand || {};
   const name = str(src.name, 80).trim() || 'Imported brand';
