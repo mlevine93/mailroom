@@ -1,4 +1,4 @@
-import { h, api, state, toast, act, modal, confirmBox, field, input, pill, pagehead, empty, day, ago, copy, icon } from '../ui.js';
+import { h, fill, api, state, toast, act, modal, confirmBox, field, input, pill, pagehead, empty, day, ago, copy, icon } from '../ui.js';
 import { rerender } from '../app.js';
 
 // Pick "every business" or a list of them. Returns the element and a getter.
@@ -94,7 +94,7 @@ export async function joinScreen(root, token, done) {
   let info;
   try { info = await api('GET', `/api/invite/${encodeURIComponent(token)}`); }
   catch (e) {
-    root.replaceChildren(h('div', { class: 'card stack' }, h('h1', {}, 'This link no longer works'), h('p', { class: 'muted' }, e.message), h('button', { class: 'btn', onclick: () => { location.hash = '#/'; location.reload(); } }, 'Go to sign in')));
+    fill(root, h('div', { class: 'card stack' }, h('h1', {}, 'This link no longer works'), h('p', { class: 'muted' }, e.message), h('button', { class: 'btn', onclick: () => { location.hash = '#/'; location.reload(); } }, 'Go to sign in')));
     return;
   }
   const reset = info.kind === 'reset';
@@ -106,7 +106,7 @@ export async function joinScreen(root, token, done) {
     history.replaceState(null, '', '#/');
     await done();
   });
-  root.replaceChildren(h('form', { class: 'card stack', onsubmit: submit },
+  fill(root, h('form', { class: 'card stack', onsubmit: submit },
     h('div', {}, h('h1', {}, reset ? 'Choose a new password' : `Welcome${info.name ? ', ' + info.name : ''}`),
       h('p', { class: 'muted' }, reset ? `For ${info.email}. You'll be signed out everywhere else.` : 'Set up your login for Mailroom.')),
     reset ? null : field('Your name', input(v.name, (x) => { v.name = x; }, { autocomplete: 'name' })),

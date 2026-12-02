@@ -13,7 +13,7 @@ Built in phases so each one can be checked before the next starts. Status words:
 | CSV import with consent handling; CSV export | Done | "import keeps unsubscribes…" test |
 | Automations: list-join and event triggers, email / wait / split, filters, re-entry, exit event | Done | "welcome series" and "event flow" tests; builder checked in browser |
 | Campaigns with approve step, scheduling, cancel | Done | "campaign" test; approve dialog and test run checked in browser |
-| Block editor, HTML mode, merge tags, live preview | Done | render tests; editor checked in browser |
+| Block editor, HTML mode, merge tags, live preview | Done | render tests; editor checked in browser. Rich text, signatures and sender settings added 2026-12-01 (below) |
 | Unsubscribe page, one-click header, suppression on bounce/complaint | Done | http test; consent test |
 | Open and click tracking with signed redirect | Done | http test (tampered redirect refused) |
 | Test mode and go-live guard | Done | "a brand in test mode never calls the sending service"; guard checked through the API |
@@ -60,6 +60,33 @@ Built in phases so each one can be checked before the next starts. Status words:
 | Screenshots in the README | Done 2026-12-01, from a demo with made-up sample businesses |
 | Name check | Next |
 | Brevo HTTPS adapter (a free option that works on Railway Hobby) | Later |
+
+## Email editor upgrade (done 2026-12-01)
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Rich text in text blocks: font and size per word (any point size, Times New Roman and the other inbox-safe fonts), bold, italic, underline, strikethrough, text and highlight color, links, alignment, lists, indent, clear formatting, undo / redo | Done | `test/editor.test.js`; toolbar checked in a local preview |
+| Rich text cleaned on the server: on save and again on every render, one shared cleaner (`web/richtext.js`) also used on paste | Done | "rich text cleaner" test: scripts, event handlers, images, `javascript:` / `data:` links, `url()` styles removed |
+| Older `**bold**` text blocks open in the new editor unchanged | Done | "old text blocks convert" test |
+| Edit any text block as HTML (`</>` button); whole-email HTML mode kept | Done | checked in preview; HTML mode tests unchanged |
+| Brand default font and size (Settings → How the email looks); link color separate from button color | Done | "rendered email" test. 12 pt (16px) stays the default, so existing email looks the same |
+| Saved signatures per brand: create, name, edit (rich text or HTML), delete, pick a default | Done | "http: signatures" test |
+| Use a signature: Signature block (always the current version), "Signature" button in a text box (pastes a copy), `{% signature %}` / `{% signature "Name" %}` in HTML mode | Done | "signatures" test |
+| Per-email From name and reply-to on campaigns, saved emails and automation emails, also used by test sends | Done | "http: …sender settings" and "automation email: per-email reply-to" tests |
+| Image width and position; button colors; line color; heading color; duplicate a block | Done | "image width and position…" test |
+| Brand file export / import carries signatures and per-email sender settings | Done | "brand file carries signatures" test |
+| Fixed: font names with quotes (Times New Roman, Georgia, Trebuchet) broke the email's style attribute | Done | "rendered email" test |
+| Fixed: stray "null" text in Settings → Sending service, the empty People list and an automation's Split step (new `fill()` helper in `web/ui.js`) | Done | checked in preview |
+
+Left out on purpose:
+
+- Image upload: needs file storage and a public file host; images are still linked by URL.
+- Web fonts (Google Fonts and similar): Gmail and most Outlook versions ignore them and fall back, so the list stays with fonts every inbox already has.
+- Drag-and-drop block ordering: the up / down and duplicate buttons cover it for now.
+- Multi-column layouts and per-block padding / background: they need table layouts that are easy to break in Outlook; worth a separate piece of work.
+- "View in browser" link: needs a public page per sent message and a decision on how long to keep them.
+- CC / BCC and attachments: not suited to marketing mail and they hurt delivery.
+- Dark-mode versions of emails: inbox support is uneven.
 
 ## Known limits
 

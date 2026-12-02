@@ -1,5 +1,6 @@
 // Turns stored email content (blocks or raw HTML) into a finished message for one person.
 import { parse } from './db.js';
+import { cleanRichHtml, nextTag } from '../web/richtext.js';
 
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
@@ -127,8 +128,10 @@ export function markdown(text, linkColor) {
 
 export const DEFAULT_THEME = {
   bg: '#f4f2ee', card: '#ffffff', text: '#22252a', muted: '#6b7280', primary: '#1f6feb', button_text: '#ffffff',
-  font: 'Helvetica, Arial, sans-serif', heading_font: '', radius: 10, logo_width: 140, header_align: 'center',
+  font: 'Helvetica, Arial, sans-serif', heading_font: '', font_size: 12, link: '', radius: 10, logo_width: 140, header_align: 'center',
 };
+// Sizes are chosen in points, like a word processor. 12pt is 16px, the size every email used before sizes could be set.
+export const ptToPx = (pt) => Math.round(pt * 4 / 3 * 10) / 10;
 const hex = (v, d) => (/^#[0-9a-f]{3,8}$/i.test(String(v || '')) ? v : d);
 const FONT_OK = /^[\w\s,'"-]{1,120}$/;
 
@@ -137,6 +140,8 @@ export function themeOf(brand) {
   for (const k of ['bg', 'card', 'text', 'muted', 'primary', 'button_text']) t[k] = hex(t[k], DEFAULT_THEME[k]);
   t.font = FONT_OK.test(t.font || '') ? t.font : DEFAULT_THEME.font;
   t.heading_font = FONT_OK.test(t.heading_font || '') ? t.heading_font : t.font;
+  t.font_size = Math.max(8, Math.min(36, Math.round((Number(t.font_size) || 12) * 2) / 2));
+  t.link = hex(t.link, t.primary);
   t.radius = Math.max(0, Math.min(32, Number(t.radius) || 0));
   t.logo_width = Math.max(40, Math.min(400, Number(t.logo_width) || 140));
   t.header_align = ['left', 'center'].includes(t.header_align) ? t.header_align : 'center';
@@ -149,20 +154,27 @@ function blockHtml(b, t) {
   switch (b?.type) {
     case 'heading': {
       const size = { h1: 28, h2: 22, h3: 18 }[b.size] || 24;
-      return `<h2 style="margin:0 0 14px;font-family:${t.heading_font};font-size:${size}px;line-height:1.25;color:${t.text};text-align:${align(b.align)};">${markdown(b.text, t.primary).replace(/^<p[^>]*>|<\/p>$/g, '').replace(/<\/p><p[^>]*>/g, '<br>')}</h2>`;
+      return `<h2 style="margin:0 0 14px;font-family:${t.heading_font};font-size:${size}px;line-height:1.25;color:${hex(b.color, t.text)};text-align:${align(b.align)};">${markdown(b.text, t.link).replace(/^<p[^>]*>|<\/p>$/g, '').replace(/<\/p><p[^>]*>/g, '<br>')}</h2>`;
     }
     case 'text':
-      return `<div style="text-align:${align(b.align)};">${markdown(b.text, t.primary)}</div>`;
+      if (b.rich != null) return `<div style="text-align:${align(b.align)};">${cleanRichHtml(b.rich, { link: t.link, paragraph: '0 0 16px' })}</div>`;
+      return `<div style="text-align:${align(b.align)};">${markdown(b.text, t.link)}</div>`;
+    case 'signature': {
+      const sig = pickSignature(t.signatures, b.signature_id);
+      return sig ? `<div style="text-align:${align(b.align)};margin:0 0 16px;">${cleanRichHtml(sig.html, { link: t.link, paragraph: '0' })}</div>` : '';
+    }
     case 'button':
-      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${align(b.align || 'center')}" style="margin:8px ${b.align === 'left' ? '0' : 'auto'} 22px;"><tr><td style="background:${t.primary};border-radius:${Math.min(t.radius, 24)}px;"><a href="${esc(safeUrl(b.url))}" style="display:inline-block;padding:13px 26px;font-family:${t.font};font-size:16px;font-weight:bold;color:${t.button_text};text-decoration:none;">${esc(b.label || 'Open')}</a></td></tr></table>`;
+      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${align(b.align || 'center')}" style="margin:8px ${b.align === 'left' ? '0' : 'auto'} 22px;"><tr><td style="background:${hex(b.color, t.primary)};border-radius:${Math.min(t.radius, 24)}px;"><a href="${esc(safeUrl(b.url))}" style="display:inline-block;padding:13px 26px;font-family:${t.font};font-size:16px;font-weight:bold;color:${hex(b.text_color, t.button_text)};text-decoration:none;">${esc(b.label || 'Open')}</a></td></tr></table>`;
     case 'image': {
       if (!b.src) return '';
       const w = Math.max(40, Math.min(536, Number(b.width) || 536));
-      const img = `<img src="${esc(safeUrl(b.src))}" alt="${esc(b.alt || '')}" width="${w}" style="display:block;max-width:100%;height:auto;border:0;margin:0 auto;border-radius:${Math.min(t.radius, 12)}px;">`;
-      return `<div style="margin:4px 0 20px;text-align:center;">${b.href ? `<a href="${esc(safeUrl(b.href))}">${img}</a>` : img}</div>`;
+      const a = ['left', 'right'].includes(b.align) ? b.align : 'center';
+      const margin = a === 'left' ? '0 auto 0 0' : a === 'right' ? '0 0 0 auto' : '0 auto';
+      const img = `<img src="${esc(safeUrl(b.src))}" alt="${esc(b.alt || '')}" width="${w}" style="display:block;width:${w}px;max-width:100%;height:auto;border:0;margin:${margin};border-radius:${Math.min(t.radius, 12)}px;">`;
+      return `<div style="margin:4px 0 20px;text-align:${a};">${b.href ? `<a href="${esc(safeUrl(b.href))}">${img}</a>` : img}</div>`;
     }
     case 'divider':
-      return `<div style="border-top:1px solid #e5e7eb;margin:10px 0 24px;font-size:0;line-height:0;">&nbsp;</div>`;
+      return `<div style="border-top:1px solid ${hex(b.color, '#e5e7eb')};margin:10px 0 24px;font-size:0;line-height:0;">&nbsp;</div>`;
     case 'spacer':
       return `<div style="height:${Math.max(4, Math.min(120, Number(b.size) || 24))}px;font-size:0;line-height:0;">&nbsp;</div>`;
     case 'html':
@@ -172,11 +184,26 @@ function blockHtml(b, t) {
   }
 }
 
-function blockText(b) {
+// Normalise blocks before they are stored. Rich text is cleaned here as well as on every render.
+const BLOCK_KEYS = ['type', 'text', 'rich', 'align', 'size', 'label', 'url', 'src', 'alt', 'href', 'width', 'html', 'signature_id', 'color', 'text_color'];
+export function cleanBlocks(blocks) {
+  if (!Array.isArray(blocks)) return [];
+  return blocks.slice(0, 80).filter((b) => b && typeof b === 'object').map((b) => {
+    const out = {};
+    for (const k of BLOCK_KEYS) if (b[k] != null) out[k] = typeof b[k] === 'number' ? b[k] : String(b[k]).slice(0, k === 'html' || k === 'rich' ? 200000 : 20000);
+    if (out.rich != null) out.rich = cleanRichHtml(out.rich);
+    if (out.signature_id != null) out.signature_id = Number(out.signature_id) || 0;
+    for (const k of ['color', 'text_color']) if (out[k] != null && !/^#[0-9a-f]{3,8}$/i.test(out[k])) delete out[k];
+    return out;
+  });
+}
+
+function blockText(b, t) {
   const plain = (s) => String(s || '').replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)').replace(/\*\*?([^*]+)\*\*?/g, '$1');
   switch (b?.type) {
     case 'heading': return plain(b.text).toUpperCase();
-    case 'text': return plain(b.text);
+    case 'text': return b.rich != null ? stripHtml(cleanRichHtml(b.rich)) : plain(b.text);
+    case 'signature': { const sig = pickSignature(t.signatures, b.signature_id); return sig ? stripHtml(cleanRichHtml(sig.html)) : ''; }
     case 'button': return `${b.label || 'Open'}: ${b.url || ''}`;
     case 'divider': return '----------';
     case 'html': return stripHtml(b.html);
@@ -189,8 +216,50 @@ export const stripHtml = (html) => String(html || '')
   .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)')
   .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|h\d|tr|li)>/gi, '\n\n')
   .replace(/<[^>]+>/g, '')
-  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+  .replace(/&nbsp;/g, ' ').replace(/&#0*39;/g, "'").replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
   .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+
+// A saved signature by id, or the brand's default one when the id is 0 or no longer exists.
+export function pickSignature(sigs, id) {
+  const list = Array.isArray(sigs) ? sigs : [];
+  return list.find((s) => Number(id) && Number(s.id) === Number(id)) || list.find((s) => s.is_default) || null;
+}
+// {% signature %} puts in the default signature, {% signature "Name" %} a named one. Works in pasted HTML too.
+const SIG_TAG = /\{%\s*signature\s*(?:(['"])(.*?)\1)?\s*%\}/g;
+// Tags are only filled in between HTML tags, never inside an attribute such as href="…", where signature HTML
+// could end the attribute early. With asText the signature goes in as plain text (for the text version of the email).
+function applySignatureTags(html, t, asText = false) {
+  if (!String(html).includes('{%')) return html;
+  const fill = (part) => part.replace(SIG_TAG, (_, _q, name) => {
+    const list = Array.isArray(t.signatures) ? t.signatures : [];
+    const sig = name ? list.find((s) => String(s.name).toLowerCase() === name.toLowerCase()) : pickSignature(list, 0);
+    if (!sig) return '';
+    return asText ? stripHtml(cleanRichHtml(sig.html)) : cleanRichHtml(sig.html, { link: t.link, paragraph: '0' });
+  });
+  if (asText) return fill(String(html));
+  // Walk the tags with the same quote-aware scanner the cleaner uses, so a ">" inside an attribute is not a tag end.
+  const src = String(html);
+  let out = ''; let last = 0;
+  for (let m; (m = nextTag(src, last));) { out += fill(src.slice(last, m.index)) + src.slice(m.index, m.end); last = m.end; }
+  return out + fill(src.slice(last));
+}
+
+// Last line of defence for every link and image address in the finished email: a merged-in value must never
+// make a script link, even when it hides the scheme behind spaces, control characters or character codes.
+function neuterLinks(html) {
+  const bad = (v, attr) => {
+    // Browsers read every digit, leading zeros included; anything out of range becomes a harmless space here.
+    const code = (digits, base) => { const n = digits.length > 8 ? -1 : parseInt(digits, base); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' '; };
+    const s = String(v).replace(/&#x0*([0-9a-f]+);?/gi, (_, n) => code(n, 16))
+      .replace(/&#0*(\d+);?/g, (_, n) => code(n, 10)).replace(/&colon;/gi, ':').replace(/&[a-z]+;?/gi, '')
+      .replace(/[\u0000-\u0020\u007f-\u00a0\u200b-\u200d\u2028\u2029\ufeff]/g, '').toLowerCase();
+    // data: images in pasted HTML are left alone; a data: link is not.
+    return /^(javascript|vbscript|livescript):/.test(s) || (/^data:/.test(s) && /href/i.test(attr));
+  };
+  return html
+    .replace(/(\s(href|src)\s*=\s*)(["'])([\s\S]*?)\3/gi, (m, a, attr, q, v) => (bad(v, attr) ? `${a}${q}#${q}` : m))
+    .replace(/(\s(href|src)\s*=\s*)([^\s"'>]+)/gi, (m, a, attr, v) => (bad(v, attr) ? `${a}"#"` : m));
+}
 
 function footerHtml(brand, t, marketing) {
   const lines = [`<strong>${esc(brand.name)}</strong>`];
@@ -201,7 +270,10 @@ function footerHtml(brand, t, marketing) {
 
 // content = { subject, preheader, mode, blocks, html }
 export function buildEmail(brand, content, ctx, { marketing = true } = {}) {
-  const t = themeOf(brand);
+  const t = { ...themeOf(brand), signatures: brand.signatures || [] };
+  // Font names sit inside style="..." attributes, so a double quote in them would end the attribute early.
+  t.font = t.font.replace(/"/g, "'");
+  t.heading_font = t.heading_font.replace(/"/g, "'");
   const blocks = Array.isArray(content.blocks) ? content.blocks : parse(content.blocks, []);
   const subject = renderTags(content.subject, ctx, { escape: false }).replace(/[\r\n]+/g, ' ').trim();
   const preheader = renderTags(content.preheader, ctx, { escape: false });
@@ -213,6 +285,7 @@ export function buildEmail(brand, content, ctx, { marketing = true } = {}) {
     // Notes for the author never reach the inbox, and tags inside them must not count as a real unsubscribe link.
     // Outlook's conditional markers (<!--[if mso]> ... <![endif]--> and <!--<![endif]-->) are kept.
     html = html.replace(/<!--(?!\[if|<!\[|>)[\s\S]*?-->/g, '');
+    html = applySignatureTags(html, t);
     // Settle if/else first, so an unsubscribe link sitting in a branch that is not shown does not count.
     html = applyConditionals(html, ctx);
     if (marketing && !/\{\{\s*unsubscribe_url\s*\}\}|\{%\s*unsubscribe/i.test(html)) {
@@ -235,13 +308,13 @@ export function buildEmail(brand, content, ctx, { marketing = true } = {}) {
     const logo = brand.logo_url
       ? `<tr><td style="padding:28px 32px 4px;text-align:${t.header_align};"><img src="${esc(safeUrl(brand.logo_url))}" alt="${esc(brand.name)}" width="${t.logo_width}" style="display:inline-block;max-width:100%;height:auto;border:0;"></td></tr>`
       : '';
-    const body = blocks.map((b) => blockHtml(b, t)).join('\n');
+    const body = applySignatureTags(blocks.map((b) => blockHtml(b, t)).join('\n'), t);
     html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(subject)}</title></head>
 <body style="margin:0;padding:0;background:${t.bg};">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${esc(preheader)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${t.bg};"><tr><td align="center" style="padding:24px 12px 32px;">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:${t.card};border-radius:${t.radius}px;">
-${logo}<tr><td style="padding:28px 32px 14px;font-family:${t.font};font-size:16px;line-height:1.6;color:${t.text};">
+${logo}<tr><td style="padding:28px 32px 14px;font-family:${t.font};font-size:${ptToPx(t.font_size)}px;line-height:1.6;color:${t.text};">
 ${body}
 </td></tr></table>
 ${footerHtml(brand, t, marketing)}
@@ -249,11 +322,10 @@ ${footerHtml(brand, t, marketing)}
 </body></html>`;
     html = renderTags(html, ctx);
     const foot = [brand.name, brand.postal_address, marketing ? `Unsubscribe: ${ctx.unsubscribe_url || ''}` : ''].filter(Boolean).join('\n');
-    text = renderTags(blocks.map(blockText).filter(Boolean).join('\n\n'), ctx, { escape: false }) + '\n\n--\n' + foot;
+    text = renderTags(applySignatureTags(blocks.map((b) => blockText(b, t)).filter(Boolean).join('\n\n'), t, true), ctx, { escape: false }) + '\n\n--\n' + foot;
   }
   // Merged-in values must never turn a link into a script.
-  html = html.replace(/\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript)\s*:[^"']*/gi, '$1=$2#').replace(/\bhref\s*=\s*(["'])\s*data\s*:[^"']*/gi, 'href=$1#')
-    .replace(/\b(href|src)\s*=\s*(?:javascript|vbscript)\s*:[^\s>]*/gi, '$1="#"').replace(/\bhref\s*=\s*data\s*:[^\s>]*/gi, 'href="#"');
+  html = neuterLinks(html);
   return { subject, html, text };
 }
 

@@ -163,3 +163,6 @@ let dirtyCheck = null;
 export const setDirty = (fn) => { dirtyCheck = fn; };
 export const isDirty = () => { try { return !!dirtyCheck?.(); } catch { return false; } };
 window.addEventListener('beforeunload', (e) => { if (isDirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+// replaceChildren() turns a null child into the text "null"; this skips null, false and '' the way h() does.
+export const fill = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false && k !== '').map((k) => (k.nodeType ? k : document.createTextNode(String(k)))));

@@ -1,4 +1,4 @@
-import { h, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, empty, pagehead, pager, num, when, ago, day, link, go, icon } from '../ui.js';
+import { h, fill, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, empty, pagehead, pager, num, when, ago, day, link, go, icon } from '../ui.js';
 import { rulesBuilder } from '../components.js';
 import { rerender } from '../app.js';
 import { showMessage } from './main.js';
@@ -8,7 +8,7 @@ function importDialog(lists) {
   const stage = h('div', { class: 'stack' });
   const MAP = [['email', 'Email address'], ['first_name', 'First name'], ['last_name', 'Last name'], ['consent', 'Subscribed / unsubscribed'], ['prop', 'Keep as a custom detail'], ['skip', 'Skip']];
   const m = modal({ title: 'Import people', size: 'wide', body: stage });
-  const pick = () => stage.replaceChildren(
+  const pick = () => fill(stage, 
     h('p', {}, 'Upload a CSV file, such as an export from another email tool. The first row should be column names.'),
     h('input', { type: 'file', accept: '.csv,text/csv,text/plain', onchange: act(async (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 20e6) throw new Error('That file is over 20 MB. Split it into smaller files.'); v.csv = await f.text(); await preview(); }) }),
     h('p', { class: 'muted' }, 'or paste it:'),
@@ -20,7 +20,7 @@ function importDialog(lists) {
     if (!p.headers.length) throw new Error('That file looks empty.');
     v.mapping = p.mapping;
     const hasConsentCol = () => v.mapping.includes('consent');
-    stage.replaceChildren(
+    fill(stage, 
       h('p', {}, `${num(p.count)} rows found. Check what each column is.`),
       h('div', { class: 'card flush', style: { overflowX: 'auto' } }, h('table', {},
         h('thead', {}, h('tr', {}, p.headers.map((hd, i) => h('th', {}, hd, select(MAP, v.mapping[i], (x) => { v.mapping[i] = x; }, { 'aria-label': `Column ${hd}` }))))),
@@ -34,7 +34,7 @@ function importDialog(lists) {
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: pick }, 'Back'), h('div', { class: 'grow' }),
         h('button', { class: 'btn primary', onclick: act(async () => {
           const r = await api('POST', B('/import'), v);
-          stage.replaceChildren(h('h3', {}, 'Import finished'),
+          fill(stage, h('h3', {}, 'Import finished'),
             h('dl', { class: 'kv' }, h('dt', {}, 'New people'), h('dd', {}, num(r.created)), h('dt', {}, 'Updated'), h('dd', {}, num(r.updated)), h('dt', {}, 'Added to the list'), h('dd', {}, num(r.added_to_list)),
               h('dt', {}, 'Kept unsubscribed'), h('dd', {}, num(r.unsubscribed_kept)), h('dt', {}, 'Repeated in the file'), h('dd', {}, num(r.duplicates)),
               h('dt', {}, 'Bad email, skipped'), h('dd', {}, r.invalid ? `${num(r.invalid)} (rows ${r.invalid_rows.join(', ')}${r.invalid > r.invalid_rows.length ? '…' : ''})` : '0')),
@@ -65,7 +65,7 @@ export async function peoplePage() {
   async function load() {
     const d = await api('GET', B(`/profiles?q=${encodeURIComponent(q.q)}&status=${q.status}&list=${q.list}&segment=${q.segment}&page=${q.page}`));
     const open = (p) => go(`/b/${state.brand.id}/people/${p.id}`);
-    table.replaceChildren(d.rows.length ? h('table', {},
+    fill(table, d.rows.length ? h('table', {},
       h('thead', {}, h('tr', {}, ['Email', 'Name', 'Status', 'Added'].map((x) => h('th', {}, x)))),
       h('tbody', {}, d.rows.map((p) => h('tr', { class: 'click', tabindex: '0', onclick: () => open(p), onkeydown: (e) => { if (e.key === 'Enter') open(p); } },
         h('td', {}, p.email), h('td', {}, [p.first_name, p.last_name].filter(Boolean).join(' ') || h('span', { class: 'muted' }, '–')), h('td', {}, pill(p.status)), h('td', {}, day(p.created_at))))))
@@ -101,7 +101,7 @@ export async function profilePage(id) {
   const editProps = () => {
     const rows = props.map(([k, v]) => ({ k, v: String(v) }));
     const list = h('div', { class: 'stack', style: { gap: '8px' } });
-    const draw = () => list.replaceChildren(...rows.map((r, i) => h('div', { class: 'row' }, input(r.k, (x) => { r.k = x; }, { placeholder: 'name', style: 'margin:0;width:40%', 'aria-label': 'Detail name' }), h('div', { class: 'grow' }, input(r.v, (x) => { r.v = x; }, { placeholder: 'value', style: 'margin:0', 'aria-label': 'Value' })),
+    const draw = () => fill(list, ...rows.map((r, i) => h('div', { class: 'row' }, input(r.k, (x) => { r.k = x; }, { placeholder: 'name', style: 'margin:0;width:40%', 'aria-label': 'Detail name' }), h('div', { class: 'grow' }, input(r.v, (x) => { r.v = x; }, { placeholder: 'value', style: 'margin:0', 'aria-label': 'Value' })),
       h('button', { class: 'btn ghost small', 'aria-label': 'Remove', onclick: () => { rows.splice(i, 1); draw(); } }, icon('x')))),
     h('div', {}, h('button', { class: 'btn small', onclick: () => { rows.push({ k: '', v: '' }); draw(); } }, icon('plus'), 'Add a detail')));
     draw();

@@ -16,10 +16,10 @@ export const PROVIDERS = {
 export function enqueue(app, m) {
   const now = app.now();
   const r = app.db.run(
-    `INSERT OR IGNORE INTO messages(brand_id, profile_id, kind, campaign_id, flow_id, step_id, run_id, to_email, subject, html, text, status, token, created_at, send_after)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
+    `INSERT OR IGNORE INTO messages(brand_id, profile_id, kind, campaign_id, flow_id, step_id, run_id, to_email, subject, html, text, from_name, reply_to, status, token, created_at, send_after)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
     m.brand_id, m.profile_id ?? null, m.kind, m.campaign_id ?? null, m.flow_id ?? null, m.step_id ?? null, m.run_id ?? null,
-    m.to_email, m.subject || '', m.html || '', m.text || '', rand(18), now, m.send_after || now);
+    m.to_email, m.subject || '', m.html || '', m.text || '', m.from_name || '', m.reply_to || '', rand(18), now, m.send_after || now);
   return Number(r.changes) ? Number(r.lastInsertRowid) : null;
 }
 
@@ -52,7 +52,7 @@ export function prepare(app, msg) {
 
   if (msg.kind === 'test') {
     if (isSuppressed(app, brand.id, msg.to_email)) return { action: 'skip', reason: 'address is on the never-email list' };
-    return { action: brand.provider !== 'none' && brand.from_email ? 'send' : 'dry', brand, subject: msg.subject, html: msg.html, text: msg.text, headers: {} };
+    return { action: brand.provider !== 'none' && brand.from_email ? 'send' : 'dry', brand, subject: msg.subject, html: msg.html, text: msg.text, headers: {}, fromName: msg.from_name || '', replyTo: msg.reply_to || '' };
   }
   const profile = msg.profile_id ? db.get('SELECT * FROM profiles WHERE id = ?', msg.profile_id) : null;
   if (!profile) return { action: 'skip', reason: 'person was deleted' };
@@ -74,14 +74,14 @@ export function prepare(app, msg) {
 
   const unsubscribe_url = `${base}/u/${profile.token}?m=${msg.token}`;
   const ctx = contextFor(brand, profile, { event: parse(src.run?.context, {}).event, unsubscribe_url, now: app.now() });
-  const built = buildEmail(brand, src.content, ctx, { marketing: src.marketing });
+  const built = buildEmail(withSignatures(app, brand), src.content, ctx, { marketing: src.marketing });
   const html = applyTracking(built.html, { base, token: msg.token, sign: app.secrets.sign, opens: !!brand.track_opens, clicks: !!brand.track_clicks });
   const headers = src.marketing
     ? { 'List-Unsubscribe': `<${unsubscribe_url}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
     : {};
   // A campaign approved as a test run stays a test run, even if the brand goes live while it is still working through its queue.
   const live = !!brand.live && brand.provider !== 'none' && (!src.campaign || !!src.campaign.approved_live);
-  return { action: live ? 'send' : 'dry', brand, profile, subject: built.subject, html, text: built.text, headers, fromName: src.content.from_name || '' };
+  return { action: live ? 'send' : 'dry', brand, profile, subject: built.subject, html, text: built.text, headers, fromName: src.content.from_name || '', replyTo: src.content.reply_to || '' };
 }
 
 const windows = new Map(); // brand id -> { start, count } : simple per-minute send budget
@@ -125,7 +125,7 @@ async function deliver(app, msg) {
   let res;
   try {
     res = await provider.send(app.secrets.decrypt(plan.brand.provider_config), {
-      from: fromHeader(plan.brand, plan.fromName), to: msg.to_email, replyTo: plan.brand.reply_to || '',
+      from: fromHeader(plan.brand, plan.fromName), to: msg.to_email, replyTo: plan.replyTo || plan.brand.reply_to || '',
       subject: plan.subject, html: plan.html, text: plan.text, headers: plan.headers, idempotencyKey: msg.token,
     });
   } catch (e) {
@@ -189,11 +189,17 @@ export function recoverInterrupted(app) {
     `UPDATE messages SET status = 'failed', reason = 'interrupted while sending; not retried so nobody gets it twice' WHERE status = 'sending'`).changes);
 }
 
+// The brand row plus its saved signatures, which signature blocks and {% signature %} tags read.
+export function withSignatures(app, brand) {
+  return { ...brand, signatures: app.db.all('SELECT id, name, html, is_default FROM signatures WHERE brand_id = ?', brand.id).map((s) => ({ ...s, is_default: !!s.is_default })) };
+}
+
 export async function sendTest(app, brand, content, to, sampleProfile) {
   const profile = sampleProfile || { email: to, first_name: 'Sam', last_name: 'Sample', props: {} };
   const ctx = contextFor(brand, profile, { unsubscribe_url: `${app.cfg.publicUrl}/u/sample`, event: content.sample_event || {}, now: app.now() });
-  const built = buildEmail(brand, content, ctx, { marketing: content.marketing !== false });
-  const id = enqueue(app, { brand_id: brand.id, kind: 'test', to_email: to, subject: '[Test] ' + built.subject, html: built.html, text: built.text });
+  const built = buildEmail(withSignatures(app, brand), content, ctx, { marketing: content.marketing !== false });
+  // The test carries the email's own From name and reply-to, kept on the message so a retry uses them too.
+  const id = enqueue(app, { brand_id: brand.id, kind: 'test', to_email: to, subject: '[Test] ' + built.subject, html: built.html, text: built.text, from_name: content.from_name || '', reply_to: content.reply_to || '' });
   const msg = app.db.get('SELECT * FROM messages WHERE id = ?', id);
   const result = await deliver(app, msg);
   return { result, message: app.db.get('SELECT id, status, reason FROM messages WHERE id = ?', id) };

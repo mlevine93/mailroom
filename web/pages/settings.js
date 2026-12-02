@@ -1,7 +1,9 @@
-import { h, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, num, when, day, copy, icon, go, setDirty } from '../ui.js';
+import { h, fill, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, num, when, day, copy, icon, go, setDirty } from '../ui.js';
 import { loadBrands, rerender } from '../app.js';
+import { FONTS } from '../richtext.js';
+import { richEditor, loadSignatures, forgetSignatures } from '../components.js';
 
-const FONTS = [['Helvetica, Arial, sans-serif', 'Helvetica / Arial'], ['Georgia, "Times New Roman", serif', 'Georgia'], ['"Trebuchet MS", Verdana, sans-serif', 'Trebuchet'], ['Verdana, Geneva, sans-serif', 'Verdana'], ['"Courier New", Courier, monospace', 'Courier']];
+const BODY_SIZES = [9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18, 20];
 
 export async function settingsPage() {
   const b = state.brand;
@@ -14,7 +16,7 @@ export async function settingsPage() {
   // look preview
   const frame = h('iframe', { sandbox: '', title: 'Sample email', style: { width: '100%', height: '430px', border: '1px solid var(--line)', borderRadius: '10px' } });
   let t;
-  const sample = { subject: 'A sample', mode: 'blocks', blocks: [{ type: 'heading', text: 'This is how your emails look', size: 'h2' }, { type: 'text', text: 'Hi {{ first_name|default:"there" }},\n\nColors, font and corners here apply to every email this brand sends. [Links look like this](https://example.com).' }, { type: 'button', label: 'A button', url: 'https://example.com' }] };
+  const sample = { subject: 'A sample', mode: 'blocks', blocks: [{ type: 'heading', text: 'This is how your emails look', size: 'h2' }, { type: 'text', text: 'Hi {{ first_name|default:"there" }},\n\nColors, font, size and corners here apply to every email this brand sends. [Links look like this](https://example.com).' }, { type: 'button', label: 'A button', url: 'https://example.com' }] };
   // The preview uses saved brand settings, so it refreshes after each save.
   const preview = () => api('POST', B('/render'), { content: sample }).then((r) => { frame.srcdoc = r.html; }).catch(() => {});
   preview();
@@ -29,20 +31,20 @@ export async function settingsPage() {
   function drawProvider() {
     const p = P[pv.provider];
     if (pv.provider === 'smtp' && !pv.provider_config.secure) pv.provider_config.secure = 'tls';
-    provBox.replaceChildren(
+    fill(provBox, ...[
       field('Service', select([['none', 'None yet (test mode only)'], ...Object.entries(P).map(([k, x]) => [k, x.label])], pv.provider, (x) => { pv.provider = x; pv.provider_config = x === b.provider ? { ...b.provider_config } : {}; drawProvider(); })),
       pv.provider === 'resend' ? h('div', { class: 'note' }, 'Resend has a free plan; check their site for its current limits. Create an account, verify your domain there, then paste an API key here.') : null,
       pv.provider === 'smtp' ? h('div', { class: 'note' }, 'Works with any mailbox. For Google Workspace: host smtp.gmail.com, port 465, security TLS, and an app password. Mailbox providers cap daily volume and are built for person-to-person mail, so use this for small lists. Some hosts block mail ports: on Railway\'s Free, Trial and Hobby plans SMTP cannot connect, so use Resend there. Setup steps: docs/SENDING.md in the project.') : null,
       p ? h('div', { class: 'grid cols-2' }, p.fields.map((f) => f === 'secure'
         ? field(LABEL[f], select([['tls', 'TLS (port 465)'], ['starttls', 'STARTTLS (port 587)']], pv.provider_config.secure || 'tls', (x) => { pv.provider_config.secure = x; }))
-        : field(LABEL[f] || f, input(pv.provider_config[f] || '', (x) => { pv.provider_config[f] = x; }, { type: p.secret.includes(f) ? 'password' : 'text', autocomplete: 'off', placeholder: p.secret.includes(f) && b.has_secret && pv.provider === b.provider ? 'Saved. Leave blank to keep it.' : '' })))) : null,
+        : field(LABEL[f] || f, input(pv.provider_config[f] || '', (x) => { pv.provider_config[f] = x; }, { type: p.secret.includes(f) ? 'password' : 'text', autocomplete: p.secret.includes(f) ? 'new-password' : 'off', placeholder: p.secret.includes(f) && b.has_secret && pv.provider === b.provider ? 'Saved. Leave blank to keep it.' : '' })))) : null,
       pv.provider === 'resend' ? h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Bounces and spam reports (recommended)'),
         h('div', { class: 'stack', style: { marginTop: '10px' } }, h('p', { class: 'muted' }, 'In Resend, add a webhook pointing at this address for the bounced, complained and delivered events. Then paste its signing secret below. Addresses that bounce or report spam are then blocked automatically.'),
           h('div', { class: 'row' }, h('code', { class: 'grow', style: { wordBreak: 'break-all' } }, b.webhook_url), h('button', { class: 'btn small', onclick: () => copy(b.webhook_url) }, 'Copy')),
-          field('Webhook signing secret', input('', (x) => { pv.provider_config.webhook_secret = x; }, { type: 'password', autocomplete: 'off', placeholder: b.has_webhook_secret ? 'Saved. Leave blank to keep it.' : 'whsec_…' })))) : null,
+          field('Webhook signing secret', input('', (x) => { pv.provider_config.webhook_secret = x; }, { type: 'password', autocomplete: 'new-password', placeholder: b.has_webhook_secret ? 'Saved. Leave blank to keep it.' : 'whsec_…' })))) : null,
       h('div', { class: 'grid cols-2' }, field('Fastest pace (emails per minute)', input(pv.rate_per_min, (x) => { pv.rate_per_min = Number(x) || 30; }, { type: 'number', min: 1, max: 600 }), 'Slower is kinder to a new sending domain.'),
         h('div', { class: 'stack', style: { gap: '8px', paddingTop: '22px' } }, check('Count opens', pv.track_opens, (x) => { pv.track_opens = x; }), check('Count link clicks', pv.track_clicks, (x) => { pv.track_clicks = x; }))),
-      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), pv); toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings')));
+      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), pv); toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
   }
   drawProvider();
 
@@ -50,9 +52,9 @@ export async function settingsPage() {
   const dnsBox = h('div', {});
   let selector = '';
   const runDns = act(async () => {
-    dnsBox.replaceChildren(h('p', { class: 'muted' }, 'Looking up your domain…'));
+    fill(dnsBox, h('p', { class: 'muted' }, 'Looking up your domain…'));
     const r = await api('GET', B('/dns?selector=' + encodeURIComponent(selector)));
-    dnsBox.replaceChildren(r.checks.length ? h('div', { class: 'stack', style: { gap: '8px' } }, r.checks.map((c) => h('div', { class: 'row top' }, pill(c.status === 'pass' ? 'sent' : c.status === 'fail' ? 'failed' : 'queued', c.status === 'pass' ? 'Found' : c.status === 'fail' ? 'Missing' : 'Not found'),
+    fill(dnsBox, r.checks.length ? h('div', { class: 'stack', style: { gap: '8px' } }, r.checks.map((c) => h('div', { class: 'row top' }, pill(c.status === 'pass' ? 'sent' : c.status === 'fail' ? 'failed' : 'queued', c.status === 'pass' ? 'Found' : c.status === 'fail' ? 'Missing' : 'Not found'),
       h('div', { class: 'grow' }, h('b', {}, c.name), ' ', c.help, c.record ? h('small', { class: 'mono', style: { display: 'block', wordBreak: 'break-all' } }, c.record) : null))),
     h('small', {}, `Checked ${r.domain}. These records live at your domain registrar and tell Gmail, Yahoo and others that this mail is really from you.`)) : h('p', { class: 'muted' }, r.note));
   });
@@ -119,6 +121,36 @@ await fetch("${base}/api/v1/identify", {
     });
   };
 
+  // saved signatures
+  const sigBox = h('div', {});
+  const editSig = (s = null) => {
+    let name = s?.name || ''; let html = s?.html || ''; let makeDefault = !!s?.is_default;
+    const ed = richEditor(html, { label: 'Signature', minHeight: 140, onChange: (x) => { html = x; } });
+    const m = modal({
+      title: s ? 'Edit signature' : 'New signature', size: 'wide',
+      body: h('div', { class: 'stack' }, field('Name (only you see this)', input(name, (x) => { name = x; }, { placeholder: 'e.g. Mack, founder' })),
+        h('div', { class: 'f' }, h('span', { id: 'sig-label' }, 'Signature'), ed.el, h('span', { class: 'hint' }, 'Format it like any text, or use </> to type or paste HTML. Personal details such as {{ brand.website }} work here too.')),
+        s?.is_default ? h('small', {}, 'This is the default signature.') : check('Make this the default signature', makeDefault, (x) => { makeDefault = x; })),
+      actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: act(async () => {
+        const payload = { name, html: ed.getHtml(), ...(makeDefault ? { is_default: true } : {}) };
+        if (s) await api('PATCH', B('/signatures/' + s.id), payload); else await api('POST', B('/signatures'), payload);
+        m.close(); toast('Signature saved.'); drawSigs();
+      }) }, 'Save signature')],
+    });
+  };
+  async function drawSigs() {
+    forgetSignatures();
+    const sigs = await loadSignatures();
+    fill(sigBox, sigs.length
+      ? h('ul', { class: 'plain sig-list' }, sigs.map((s) => h('li', {},
+        h('span', { class: 'grow' }, h('b', {}, s.name), s.is_default ? [' ', pill('live', 'Default')] : null),
+        s.is_default ? null : h('button', { class: 'btn small', onclick: act(async () => { await api('PATCH', B('/signatures/' + s.id), { is_default: true }); drawSigs(); }) }, 'Make default'),
+        h('button', { class: 'btn small', onclick: () => editSig(s) }, 'Edit'),
+        h('button', { class: 'btn small danger', onclick: act(async () => { if (await confirmBox(`Delete "${s.name}"?`, 'Emails with a signature block that uses it switch to the default signature. Copies already pasted into text stay as they are.', { label: 'Delete', danger: true })) { await api('DELETE', B('/signatures/' + s.id)); drawSigs(); } }) }, 'Delete'))))
+      : h('p', { class: 'muted', style: { margin: 0 } }, 'No signatures yet.'));
+  }
+  drawSigs();
+
   return h('div', { class: 'stack' },
     h('div', { class: 'pagehead' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, `Everything here applies to ${b.name} only.`))),
     h('div', { class: 'grid cols-2' },
@@ -131,11 +163,15 @@ await fetch("${base}/api/v1/identify", {
         field('Logo image link (optional)', input(v.logo_url, (x) => { v.logo_url = x; }, { placeholder: 'https://…/logo.png' }), 'Shown at the top of every designed email.'),
         h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: saveBrand }, 'Save'))),
       h('div', { class: 'card stack' }, h('h2', {}, 'How the email looks'),
-        h('div', { class: 'grid cols-3' }, color('primary', 'Buttons and links'), color('button_text', 'Button text'), color('text', 'Text'), color('bg', 'Page background'), color('card', 'Email background'), color('muted', 'Footer text')),
-        h('div', { class: 'grid cols-2' }, field('Font', select(FONTS.some(([f]) => f === v.theme.font) ? FONTS : [[v.theme.font, 'Current'], ...FONTS], v.theme.font, (x) => { v.theme.font = x; v.theme.heading_font = x; }), 'Fonts every inbox already has.'),
+        h('div', { class: 'grid cols-3' }, color('primary', 'Buttons'), color('link', 'Links'), color('button_text', 'Button text'), color('text', 'Text'), color('bg', 'Page background'), color('card', 'Email background'), color('muted', 'Footer text')),
+        h('div', { class: 'grid cols-3' }, field('Default font', select(FONTS.some(([f]) => f === v.theme.font) ? FONTS : [[v.theme.font, 'Current'], ...FONTS], v.theme.font, (x) => { v.theme.font = x; v.theme.heading_font = x; }), 'Fonts every inbox already has.'),
+          field('Default size', select((BODY_SIZES.includes(Number(v.theme.font_size)) ? BODY_SIZES : [...BODY_SIZES, Number(v.theme.font_size)].sort((a, z) => a - z)).map((s) => [s, s + ' pt']), v.theme.font_size || 12, (x) => { v.theme.font_size = Number(x); }), '12 pt suits most email.'),
           field('Rounded corners', input(v.theme.radius, (x) => { v.theme.radius = Number(x) || 0; }, { type: 'number', min: 0, max: 32 }), '0 is square.')),
         frame, h('small', {}, 'Save to refresh the sample.'),
         h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: saveBrand }, 'Save')))),
+    h('div', { class: 'card stack', id: 'signatures' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Signatures'), h('button', { class: 'btn', onclick: () => editSig() }, icon('plus'), 'New signature')),
+      h('p', { class: 'muted', style: { margin: 0 } }, 'Save your sign-offs once. Add a Signature block to any email, or use the Signature button in a text box to paste a copy. The default is used wherever you do not pick one.'),
+      sigBox),
     liveCard,
     h('div', { class: 'grid cols-2' },
       h('div', { class: 'card stack' }, h('h2', {}, 'Sending service'), h('p', { class: 'muted', style: { margin: 0 } }, 'Mailroom decides what to send and when. A sending service does the actual delivery to inboxes.'), provBox),

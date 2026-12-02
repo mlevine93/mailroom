@@ -1,4 +1,4 @@
-import { h, api, B, state, toast, act, modal, menu, confirmBox, field, input, select, check, pill, empty, pagehead, num, pct, when, ago, link, go, icon, setDirty } from '../ui.js';
+import { h, fill, api, B, state, toast, act, modal, menu, confirmBox, field, input, select, check, pill, empty, pagehead, num, pct, when, ago, link, go, icon, setDirty } from '../ui.js';
 import { emailEditor, rulesBuilder } from '../components.js';
 import { rerender } from '../app.js';
 
@@ -36,7 +36,7 @@ export async function emailPage(id) {
           h('button', { class: 'btn primary', onclick: save }, 'Save')))),
     ed.el);
 }
-const pickContent = (c) => ({ subject: c.subject || '', preheader: c.preheader || '', mode: c.mode || 'blocks', blocks: c.blocks || [], html: c.html || '' });
+const pickContent = (c) => ({ subject: c.subject || '', preheader: c.preheader || '', from_name: c.from_name || '', reply_to: c.reply_to || '', mode: c.mode || 'blocks', blocks: c.blocks || [], html: c.html || '' });
 
 // ---------- campaigns ----------
 export async function campaignsPage() {
@@ -100,7 +100,7 @@ export async function campaignPage(id) {
     const m = modal({
       title: 'Review and approve',
       body: h('div', { class: 'stack' },
-        h('dl', { class: 'kv' }, h('dt', {}, 'Subject'), h('dd', {}, r.campaign.subject || h('b', { style: { color: 'var(--bad)' } }, 'Missing')), h('dt', {}, 'From'), h('dd', {}, `${b.from_name} <${b.from_email || 'not set'}>`), h('dt', {}, 'Recipients'), h('dd', {}, `${num(n)} people`)),
+        h('dl', { class: 'kv' }, h('dt', {}, 'Subject'), h('dd', {}, r.campaign.subject || h('b', { style: { color: 'var(--bad)' } }, 'Missing')), h('dt', {}, 'From'), h('dd', {}, `${r.campaign.from_name || b.from_name} <${b.from_email || 'not set'}>`), h('dt', {}, 'Replies go to'), h('dd', {}, r.campaign.reply_to || b.reply_to || b.from_email || 'not set'), h('dt', {}, 'Recipients'), h('dd', {}, `${num(n)} people`)),
         b.live ? h('div', { class: 'note good' }, h('b', {}, `This sends real email to ${num(n)} people.`), ' It cannot be unsent.')
           : h('div', { class: 'note warn' }, h('b', {}, 'Test mode: '), `nobody is emailed. ${num(n)} emails are written to the Outbox so you can read them.`),
         h('div', { class: 'stack', style: { gap: '8px' } },
@@ -164,7 +164,7 @@ export async function flowPage(id) {
   const canvas = h('div', { class: 'flow' });
   const settings = h('div', { class: 'stack' });
   const problemsEl = h('div', {});
-  const showProblems = (list) => problemsEl.replaceChildren(list.length ? h('div', { class: 'note warn' }, h('b', {}, 'Before this can be turned on: '), list.join(' ')) : '');
+  const showProblems = (list) => fill(problemsEl, list.length ? h('div', { class: 'note warn' }, h('b', {}, 'Before this can be turned on: '), list.join(' ')) : '');
   showProblems(f.status === 'live' ? [] : d.problems);
   const save = async () => { const r = await api('PATCH', B('/flows/' + id), v); v.steps = r.flow.steps; saved = structuredClone(v); showProblems(r.problems); drawCanvas(); return r; };
   const eventFields = () => { const set = new Set(); (v.trigger.filter?.conditions || []).forEach((c) => { if (String(c.field).startsWith('event.')) set.add(c.field.slice(6)); }); return [...set]; };
@@ -172,13 +172,11 @@ export async function flowPage(id) {
   function editEmail(step) {
     const ed = emailEditor(step, { marketing: v.kind === 'marketing', eventFields });
     let nm = step.name || '';
-    let fromName = step.from_name || '';
     const m = modal({
       title: 'Edit email', size: 'full',
-      body: h('div', { class: 'stack' }, h('div', { class: 'grid cols-2' }, field('Name (only you see this)', input(nm, (x) => { nm = x; }, { placeholder: 'e.g. Day 3: what comes in the mail' })),
-        field('From name for this email (optional)', input(fromName, (x) => { fromName = x; }, { placeholder: b.from_name || b.name }))), ed.el),
+      body: h('div', { class: 'stack' }, field('Name (only you see this)', input(nm, (x) => { nm = x; }, { placeholder: 'e.g. Day 3: what comes in the mail' })), ed.el),
       actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'),
-        h('button', { class: 'btn primary', onclick: act(async () => { Object.assign(step, pickContent(ed.get()), { name: nm, from_name: fromName.trim() }); await save(); m.close(); toast('Saved.'); }) }, 'Save email')],
+        h('button', { class: 'btn primary', onclick: act(async () => { const c = pickContent(ed.get()); Object.assign(step, c, { name: nm, from_name: c.from_name.trim() }); await save(); m.close(); toast('Saved.'); }) }, 'Save email')],
     });
   }
 
@@ -225,13 +223,13 @@ export async function flowPage(id) {
   function drawCanvas() {
     const t = v.trigger;
     const listName = lists.find((l) => l.id === Number(t.list_id))?.name;
-    canvas.replaceChildren(
+    fill(canvas, 
       h('div', { class: 'node trigger' }, h('small', {}, 'STARTS WHEN'), h('div', {}, t.type === 'event' ? `"${t.event || '…'}" happens` : `Someone joins ${listName ? `"${listName}"` : 'a list'}`)),
       wire(), ...stepList(v.steps), wire(), h('div', { class: 'endcap' }, 'End'));
   }
   function drawSettings() {
     const t = v.trigger;
-    settings.replaceChildren(
+    fill(settings, 
       h('div', { class: 'card stack' }, h('h2', {}, 'Starts when'),
         select([['list_join', 'Someone joins a list'], ['event', 'Something happens (an event)']], t.type, (x) => { v.trigger = x === 'event' ? { type: 'event', event: '', filter: { match: 'all', conditions: [] } } : { type: 'list_join', list_id: lists[0]?.id || 0 }; drawSettings(); drawCanvas(); }, { 'aria-label': 'Trigger type' }),
         t.type === 'list_join' ? (lists.length ? field('Which list', select(lists.map((l) => [l.id, l.name]), t.list_id, (x) => { t.list_id = Number(x); drawCanvas(); })) : h('div', { class: 'note warn' }, 'Create a list first.'))

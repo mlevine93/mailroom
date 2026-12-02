@@ -4,6 +4,7 @@ import { parse } from './db.js';
 import { evaluate, cleanRules } from './rules.js';
 import { enqueue, hasExited } from './sender.js';
 import { rand } from './crypto.js';
+import { cleanBlocks } from './render.js';
 
 const UNIT = { minutes: 60e3, hours: 3600e3, days: 86400e3, weeks: 604800e3 };
 
@@ -28,6 +29,9 @@ export function walkSteps(steps, fn) {
   }
 }
 
+// A per-email reply-to address: kept only when it looks like one address, so it can never add headers.
+export const cleanReplyTo = (v) => { const e = String(v || '').trim().toLowerCase().slice(0, 254); return /^[^\s@<>",;]+@[^\s@<>",;]+\.[a-z]{2,}$/.test(e) ? e : ''; };
+
 // Normalise whatever the editor sends so the engine never meets a malformed step.
 export function cleanSteps(steps, depth = 0, seen = new Set()) {
   if (!Array.isArray(steps) || depth > 4) return [];
@@ -42,8 +46,9 @@ export function cleanSteps(steps, depth = 0, seen = new Set()) {
     }
     return {
       id, type: 'email', name: String(s?.name || '').slice(0, 120), from_name: String(s?.from_name || '').replace(/["\r\n<>]/g, '').trim().slice(0, 120),
+      reply_to: cleanReplyTo(s?.reply_to),
       subject: String(s?.subject || '').slice(0, 300), preheader: String(s?.preheader || '').slice(0, 300),
-      mode: s?.mode === 'html' ? 'html' : 'blocks', blocks: Array.isArray(s?.blocks) ? s.blocks.slice(0, 80) : [], html: String(s?.html || '').slice(0, 400000),
+      mode: s?.mode === 'html' ? 'html' : 'blocks', blocks: cleanBlocks(s?.blocks), html: String(s?.html || '').slice(0, 400000),
     };
   });
 }

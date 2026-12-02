@@ -1,0 +1,164 @@
+// Rich text cleaning, shared by the browser editor (on paste) and the server (on save and on every render).
+// Plain string code with no DOM, so Node and the browser run the same rules.
+// Only simple, inline-styled tags that every inbox understands survive. Everything else is dropped or unwrapped.
+
+export const FONTS = [
+  ['Helvetica, Arial, sans-serif', 'Helvetica / Arial'],
+  ['Arial, Helvetica, sans-serif', 'Arial'],
+  ['"Times New Roman", Times, serif', 'Times New Roman'],
+  ['Georgia, "Times New Roman", serif', 'Georgia'],
+  ['"Trebuchet MS", Verdana, sans-serif', 'Trebuchet'],
+  ['Verdana, Geneva, sans-serif', 'Verdana'],
+  ['Tahoma, Verdana, sans-serif', 'Tahoma'],
+  ['"Courier New", Courier, monospace', 'Courier New'],
+];
+export const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
+
+const TAGS = {
+  p: 'p', div: 'div', br: 'br', span: 'span', font: 'span', b: 'strong', strong: 'strong', i: 'em', em: 'em', u: 'u',
+  s: 's', strike: 's', del: 's', a: 'a', ul: 'ul', ol: 'ol', li: 'li', blockquote: 'blockquote',
+  h1: 'h1', h2: 'h2', h3: 'h3', h4: 'h4', sub: 'sub', sup: 'sup', hr: 'hr',
+};
+const VOID = new Set(['br', 'hr']);
+// Tags whose content is never shown: drop them with everything inside.
+const DROP = new Set(['script', 'style', 'head', 'title', 'template', 'iframe', 'object', 'noscript', 'svg', 'math', 'xml', 'select', 'textarea', 'button']);
+const PROPS = new Set(['font-family', 'font-size', 'font-weight', 'font-style', 'text-decoration', 'text-decoration-line', 'color', 'background-color',
+  'text-align', 'line-height', 'margin', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right', 'padding-left', 'list-style-type', 'letter-spacing']);
+const FONT_SIZE = { 1: '8pt', 2: '10pt', 3: '12pt', 4: '14pt', 5: '18pt', 6: '24pt', 7: '36pt' };
+
+const escAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const decode = (s) => String(s).replace(/&quot;/g, '"').replace(/&#0*39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+
+export function safeHref(u) {
+  const s = decode(u).trim();
+  if (!s) return '';
+  if (/^(https?:\/\/|mailto:|tel:|#|\{\{|\{%)/i.test(s)) return s;
+  if (/^[a-z][\w+.-]*:/i.test(s)) return ''; // javascript:, data:, vbscript: and anything else unknown
+  return 'https://' + s.replace(/^\/+/, '');
+}
+
+function cleanStyle(raw) {
+  const out = [];
+  for (const decl of decode(raw).split(';')) {
+    const i = decl.indexOf(':');
+    if (i < 1) continue;
+    const prop = decl.slice(0, i).trim().toLowerCase();
+    let val = decl.slice(i + 1).trim().replace(/\s*!important$/i, '').replace(/"/g, "'");
+    if (!PROPS.has(prop) || !val || val.length > 160) continue;
+    if (/url\s*\(|expression|javascript|behavior|[\\<>@{}]/i.test(val)) continue;
+    if (!/^[#\w\s.,%'()+-]+$/.test(val)) continue;
+    if (prop === 'font-size' && !/^\d{1,3}(\.\d+)?(pt|px|em|%)$|^(xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large)$/.test(val)) continue;
+    out.push(`${prop}:${val}`);
+  }
+  return out.join(';');
+}
+
+const ATTR = /([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=<`]+)))?/g;
+function attrsOf(s) {
+  const a = {};
+  ATTR.lastIndex = 0;
+  for (let m; (m = ATTR.exec(s));) a[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? '';
+  return a;
+}
+
+// Finds the next tag from position `from`, scanning one character at a time (no regex backtracking, so odd input
+// cannot stall the server). A quote only opens a value right after "=", the way browsers read attributes.
+export function nextTag(src, from) {
+  for (let i = src.indexOf('<', from); i !== -1; i = src.indexOf('<', i + 1)) {
+    let j = i + 1;
+    const closing = src[j] === '/';
+    if (closing) j++;
+    const m = /^[a-zA-Z][\w:-]{0,40}/.exec(src.slice(j, j + 42));
+    if (!m) continue;
+    j += m[0].length;
+    if (j < src.length && !/[\s/>]/.test(src[j])) continue;
+    const attrStart = j;
+    let quote = null;
+    let prev = '';
+    for (; j < src.length; j++) {
+      const c = src[j];
+      if (quote) { if (c === quote) { quote = null; prev = c; } continue; }
+      if (c === '>') break;
+      if ((c === '"' || c === "'") && prev === '=') quote = c;
+      if (!/\s/.test(c)) prev = c;
+    }
+    if (j >= src.length) return null; // never closed: the rest is plain text
+    return { index: i, end: j + 1, closing, name: m[0].toLowerCase(), attrs: src.slice(attrStart, j) };
+  }
+  return null;
+}
+
+// opts.link: color for links that have none of their own. opts.paragraph: margin for paragraphs that set none.
+export function cleanRichHtml(input, opts = {}) {
+  const src = String(input ?? '').slice(0, 200000)
+    .replace(/<!--[\s\S]*?(-->|$)/g, '')
+    .replace(/<!\[CDATA\[[\s\S]*?(\]\]>|$)/g, '')
+    .replace(/<\?[\s\S]*?(\?>|$)/g, '');
+  let out = '';
+  const stack = [];
+  let dropping = null; // name of the tag whose content we are skipping
+  let dropDepth = 0;
+  let last = 0;
+  const text = (s) => s.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  for (let m; (m = nextTag(src, last));) {
+    if (!dropping) out += text(src.slice(last, m.index));
+    last = m.end;
+    const closing = m.closing;
+    const name = m.name;
+    if (dropping) {
+      if (name === dropping) dropDepth += closing ? -1 : (/\/\s*$/.test(m.attrs) ? 0 : 1);
+      if (dropDepth <= 0) dropping = null;
+      continue;
+    }
+    // A self-closing <svg/> has no content to skip.
+    if (DROP.has(name)) { if (!closing && !/\/\s*$/.test(m.attrs)) { dropping = name; dropDepth = 1; } continue; }
+    const tag = TAGS[name];
+    if (!tag) continue; // unknown tag: unwrap it, keep its text
+    if (closing) {
+      if (VOID.has(tag)) continue;
+      const at = stack.lastIndexOf(tag);
+      if (at === -1) continue;
+      while (stack.length > at) out += `</${stack.pop()}>`;
+      continue;
+    }
+    const a = attrsOf(m.attrs);
+    let style = a.style ? cleanStyle(a.style) : '';
+    if (name === 'font') {
+      const extra = [];
+      if (a.face && /^[\w\s,'"-]{1,120}$/.test(a.face)) extra.push(`font-family:${a.face.replace(/"/g, "'")}`);
+      if (a.color && /^#?[\w]{1,20}$/.test(a.color)) extra.push(`color:${a.color}`);
+      if (FONT_SIZE[a.size]) extra.push(`font-size:${FONT_SIZE[a.size]}`);
+      style = [...extra, style].filter(Boolean).join(';');
+    }
+    if (a.align && /^(left|center|right|justify)$/i.test(a.align) && !/text-align/.test(style)) style = [style, `text-align:${a.align.toLowerCase()}`].filter(Boolean).join(';');
+    let attrs = '';
+    if (tag === 'a') {
+      const href = a.href != null ? safeHref(a.href) : '';
+      if (href) attrs += ` href="${escAttr(href)}"`;
+      if (a.title) attrs += ` title="${escAttr(decode(a.title).slice(0, 200))}"`;
+      if (opts.link && !/(^|;)color:/.test(style)) style = [`color:${opts.link}`, 'text-decoration:underline', style].filter(Boolean).join(';');
+    }
+    if (tag === 'p' && opts.paragraph && !/(^|;)margin/.test(style)) style = [`margin:${opts.paragraph}`, style].filter(Boolean).join(';');
+    if ((tag === 'ul' || tag === 'ol') && opts.paragraph && !/(^|;)margin/.test(style)) style = ['margin:0 0 16px', 'padding-left:24px', style].filter(Boolean).join(';');
+    if (style) attrs += ` style="${escAttr(style)}"`;
+    if (VOID.has(tag)) { out += `<${tag}${attrs}>`; continue; }
+    out += `<${tag}${attrs}>`;
+    stack.push(tag);
+    if (stack.length > 60) { out += `</${stack.pop()}>`; } // absurd nesting: close straight away
+  }
+  if (!dropping) out += text(src.slice(last));
+  while (stack.length) out += `</${stack.pop()}>`;
+  return out;
+}
+
+// Turns the older "**bold**, [link](url)" text format into rich HTML, so old text blocks open in the new editor.
+export function markdownToRich(text) {
+  const tags = [];
+  let s = String(text ?? '').replace(/\{\{[^{}]*\}\}|\{%[^{}]*%\}/g, (m) => { tags.push(m); return `\u0000${tags.length - 1}\u0000`; });
+  s = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => `<a href="${escAttr(url.replace(/&amp;/g, '&'))}">${label}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  s = s.split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, '<br>') || '<br>'}</p>`).join('');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => tags[+i]);
+}

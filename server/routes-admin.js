@@ -4,10 +4,11 @@ import { parse } from './db.js';
 import { rand, sha } from './crypto.js';
 import { upsertProfile, addToList, trackEvent, unsubscribe, getProfile, normEmail, validEmail } from './audience.js';
 import { cleanRules, matchProfiles } from './rules.js';
-import { cleanSteps, cleanTrigger, flowStats, walkSteps } from './flows.js';
+import { cleanSteps, cleanTrigger, flowStats, walkSteps, cleanReplyTo } from './flows.js';
 import { cleanAudience, audienceProfiles, campaignStats } from './campaigns.js';
-import { buildEmail, contextFor, themeOf, DEFAULT_THEME } from './render.js';
-import { PROVIDERS, sendTest } from './sender.js';
+import { buildEmail, contextFor, themeOf, cleanBlocks, DEFAULT_THEME } from './render.js';
+import { cleanRichHtml } from '../web/richtext.js';
+import { PROVIDERS, sendTest, withSignatures } from './sender.js';
 import { previewImport, importPeople, importSuppressions, toCsv } from './csv.js';
 import { checkDomain } from './dns-check.js';
 import { RECIPES } from './recipes.js';
@@ -19,17 +20,11 @@ const REENTRY = ['once', 'one_at_a_time', 'always'];
 const str = (v, max = 300) => String(v ?? '').slice(0, max);
 const slugify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'brand';
 
-const BLOCK_KEYS = ['type', 'text', 'align', 'size', 'label', 'url', 'src', 'alt', 'href', 'width', 'html'];
-export function cleanBlocks(blocks) {
-  if (!Array.isArray(blocks)) return [];
-  return blocks.slice(0, 80).filter((b) => b && typeof b === 'object').map((b) => {
-    const out = {};
-    for (const k of BLOCK_KEYS) if (b[k] != null) out[k] = typeof b[k] === 'number' ? b[k] : String(b[k]).slice(0, k === 'html' ? 200000 : 20000);
-    return out;
-  });
-}
+export { cleanBlocks };
+const cleanFromName = (v) => str(v, 120).replace(/["\r\n<>]/g, '').trim();
 const cleanContent = (b) => ({
   subject: str(b.subject), preheader: str(b.preheader), mode: b.mode === 'html' ? 'html' : 'blocks',
+  from_name: cleanFromName(b.from_name), reply_to: cleanReplyTo(b.reply_to),
   blocks: cleanBlocks(typeof b.blocks === 'string' ? parse(b.blocks, []) : b.blocks), html: str(b.html, 400000),
 });
 
@@ -132,6 +127,13 @@ export function adminRoutes(r, app) {
       }
       if (!sameTarget && old.webhook_secret && !body.provider_config?.webhook_secret) delete cfg.webhook_secret;
       if (body.provider_config?.webhook_secret) cfg.webhook_secret = str(body.provider_config.webhook_secret, 200).trim();
+      // Browsers can autofill a saved sign-in password into these boxes. Refuse anything that is not shaped like the real thing.
+      if (body.provider_config?.webhook_secret && !/^whsec_[A-Za-z0-9+/=]{20,}$/.test(cfg.webhook_secret)) {
+        fail(400, 'That webhook signing secret does not look right. Copy it from the webhook page in Resend; it starts with whsec_.');
+      }
+      if (body.provider === 'resend' && body.provider_config?.api_key && !/^re_\S+$/.test(cfg.api_key)) {
+        fail(400, 'That Resend API key does not look right. Resend keys start with re_.');
+      }
       next.provider = body.provider;
       next.provider_config = body.provider === 'none' ? '' : app.secrets.encrypt(cfg);
       if (body.provider === 'none') next.live = 0;
@@ -357,41 +359,89 @@ export function adminRoutes(r, app) {
   r.post(`${B}/render`, ({ brand, body }) => {
     const sample = body.profile_id ? own('profiles', body.profile_id, brand.id) : { email: 'sam@example.com', first_name: 'Sam', last_name: 'Sample', props: {} };
     const ctx = contextFor(brand, sample, { unsubscribe_url: `${app.cfg.publicUrl}/u/sample`, event: body.sample_event && typeof body.sample_event === 'object' ? body.sample_event : {}, now: app.now() });
-    return buildEmail(brand, cleanContent(body.content || {}), ctx, { marketing: body.marketing !== false });
+    return buildEmail(withSignatures(app, brand), cleanContent(body.content || {}), ctx, { marketing: body.marketing !== false });
   });
   r.post(`${B}/test-send`, async ({ brand, body }) => {
     const to = normEmail(body.to);
     if (!validEmail(to)) fail(400, 'Enter the address to send the test to.');
     const content = { ...cleanContent(body.content || {}), marketing: body.marketing !== false, sample_event: body.sample_event && typeof body.sample_event === 'object' ? body.sample_event : {} };
     if (!content.subject.trim()) fail(400, 'Add a subject line first.');
+    if (body.content?.reply_to && !content.reply_to) fail(400, 'The reply-to address does not look right.');
     audit(brand.id, 'test.send', to);
     return sendTest(app, brand, content, to);
   });
 
   r.get(`${B}/templates`, ({ brand }) => ({ templates: db.all('SELECT * FROM templates WHERE brand_id = ? ORDER BY updated_at DESC', brand.id).map(templateOut) }));
+  const checkReplyTo = (body) => { if (body.reply_to && !cleanReplyTo(body.reply_to)) fail(400, 'The reply-to address does not look right.'); };
   r.post(`${B}/templates`, ({ brand, body }) => {
+    checkReplyTo(body);
     const c = cleanContent(body);
-    return { id: db.insert('INSERT INTO templates(brand_id, name, subject, preheader, mode, blocks, html, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-      brand.id, str(body.name, 120).trim() || 'Untitled email', c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, app.now(), app.now()) };
+    return { id: db.insert('INSERT INTO templates(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      brand.id, str(body.name, 120).trim() || 'Untitled email', c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, c.from_name, c.reply_to, app.now(), app.now()) };
   });
   r.patch(`${B}/templates/:id`, ({ brand, params, body }) => {
     const t = own('templates', params.id, brand.id);
+    checkReplyTo(body);
     const c = cleanContent({ ...templateOut(t), ...body });
-    db.run('UPDATE templates SET name = ?, subject = ?, preheader = ?, mode = ?, blocks = ?, html = ?, updated_at = ? WHERE id = ?',
-      str(body.name ?? t.name, 120).trim() || t.name, c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, app.now(), t.id);
+    db.run('UPDATE templates SET name = ?, subject = ?, preheader = ?, mode = ?, blocks = ?, html = ?, from_name = ?, reply_to = ?, updated_at = ? WHERE id = ?',
+      str(body.name ?? t.name, 120).trim() || t.name, c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, c.from_name, c.reply_to, app.now(), t.id);
     return { ok: true };
   });
   r.delete(`${B}/templates/:id`, ({ brand, params }) => { db.run('DELETE FROM templates WHERE id = ?', own('templates', params.id, brand.id).id); return { ok: true }; });
+
+  // ---- saved signatures ----
+  const sigOut = (s) => ({ id: s.id, name: s.name, html: s.html, is_default: !!s.is_default, updated_at: s.updated_at });
+  let brandIdOf = 0;
+  const sigBody = (body, old = {}) => {
+    const name = str(body.name ?? old.name, 80).replace(/"/g, '').trim();
+    if (!name) fail(400, 'Name the signature.');
+    const html = cleanRichHtml(str(body.html ?? old.html ?? '', 50000));
+    // Names pick a signature in {% signature "Name" %}, so two must never share one.
+    if (db.all('SELECT id, name FROM signatures WHERE brand_id = ?', brandIdOf).some((s) => s.id !== old.id && s.name.toLowerCase() === name.toLowerCase())) fail(400, `There is already a signature called "${name}".`);
+    return { name, html };
+  };
+  const makeDefault = (brandId, id) => { db.run('UPDATE signatures SET is_default = 0 WHERE brand_id = ?', brandId); db.run('UPDATE signatures SET is_default = 1 WHERE id = ? AND brand_id = ?', id, brandId); };
+  r.get(`${B}/signatures`, ({ brand }) => ({ signatures: db.all('SELECT * FROM signatures WHERE brand_id = ? ORDER BY is_default DESC, name', brand.id).map(sigOut) }));
+  r.post(`${B}/signatures`, ({ brand, body }) => {
+    if (db.get('SELECT COUNT(*) AS n FROM signatures WHERE brand_id = ?', brand.id).n >= 50) fail(400, 'A brand can keep up to 50 signatures.');
+    brandIdOf = brand.id;
+    const s = sigBody(body);
+    return db.tx(() => {
+      const id = db.insert('INSERT INTO signatures(brand_id, name, html, is_default, created_at, updated_at) VALUES(?,?,?,0,?,?)', brand.id, s.name, s.html, app.now(), app.now());
+      // The first signature becomes the default, so a signature block works straight away.
+      if (body.is_default || !db.get('SELECT 1 AS x FROM signatures WHERE brand_id = ? AND is_default = 1', brand.id)) makeDefault(brand.id, id);
+      return { id };
+    });
+  });
+  r.patch(`${B}/signatures/:id`, ({ brand, params, body }) => {
+    const old = own('signatures', params.id, brand.id);
+    brandIdOf = brand.id;
+    const s = sigBody(body, old);
+    db.tx(() => {
+      db.run('UPDATE signatures SET name = ?, html = ?, updated_at = ? WHERE id = ?', s.name, s.html, app.now(), old.id);
+      if (body.is_default === true) makeDefault(brand.id, old.id);
+    });
+    return { ok: true };
+  });
+  r.delete(`${B}/signatures/:id`, ({ brand, params }) => {
+    const s = own('signatures', params.id, brand.id);
+    db.tx(() => {
+      db.run('DELETE FROM signatures WHERE id = ?', s.id);
+      if (s.is_default) { const next = db.get('SELECT id FROM signatures WHERE brand_id = ? ORDER BY name LIMIT 1', brand.id); if (next) makeDefault(brand.id, next.id); }
+    });
+    return { ok: true };
+  });
 
   // ---- campaigns ----
   r.get(`${B}/campaigns`, ({ brand }) => ({
     campaigns: db.all('SELECT * FROM campaigns WHERE brand_id = ? ORDER BY id DESC', brand.id).map((c) => ({ ...campaignOut(c), html: undefined, blocks: undefined, stats: campaignStats(app, c.id) })),
   }));
   r.post(`${B}/campaigns`, ({ brand, body }) => {
+    checkReplyTo(body);
     let c = cleanContent(body);
     if (body.template_id) { const t = own('templates', body.template_id, brand.id); c = cleanContent(templateOut(t)); }
-    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, audience, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      brand.id, str(body.name, 120).trim() || 'Untitled campaign', c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, JSON.stringify(cleanAudience(body.audience)), app.now(), app.now()) };
+    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, audience, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      brand.id, str(body.name, 120).trim() || 'Untitled campaign', c.subject, c.preheader, c.mode, JSON.stringify(c.blocks), c.html, c.from_name, c.reply_to, JSON.stringify(cleanAudience(body.audience)), app.now(), app.now()) };
   });
   r.get(`${B}/campaigns/:id`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
@@ -401,9 +451,10 @@ export function adminRoutes(r, app) {
   r.patch(`${B}/campaigns/:id`, ({ brand, params, body }) => {
     const c = own('campaigns', params.id, brand.id);
     if (c.status !== 'draft') fail(400, 'This campaign is already approved. Cancel it to edit.');
+    checkReplyTo(body);
     const n = cleanContent({ ...campaignOut(c), ...body });
-    db.run('UPDATE campaigns SET name = ?, subject = ?, preheader = ?, mode = ?, blocks = ?, html = ?, audience = ?, updated_at = ? WHERE id = ?',
-      str(body.name ?? c.name, 120).trim() || c.name, n.subject, n.preheader, n.mode, JSON.stringify(n.blocks), n.html,
+    db.run('UPDATE campaigns SET name = ?, subject = ?, preheader = ?, mode = ?, blocks = ?, html = ?, from_name = ?, reply_to = ?, audience = ?, updated_at = ? WHERE id = ?',
+      str(body.name ?? c.name, 120).trim() || c.name, n.subject, n.preheader, n.mode, JSON.stringify(n.blocks), n.html, n.from_name, n.reply_to,
       JSON.stringify(cleanAudience(body.audience ?? parse(c.audience, {}))), app.now(), c.id);
     return { ok: true };
   });
@@ -436,8 +487,8 @@ export function adminRoutes(r, app) {
   });
   r.post(`${B}/campaigns/:id/duplicate`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
-    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, audience, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      brand.id, str(c.name + ' (copy)', 120), c.subject, c.preheader, c.mode, c.blocks, c.html, c.audience, app.now(), app.now()) };
+    return { id: db.insert('INSERT INTO campaigns(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, audience, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      brand.id, str(c.name + ' (copy)', 120), c.subject, c.preheader, c.mode, c.blocks, c.html, c.from_name, c.reply_to, c.audience, app.now(), app.now()) };
   });
   r.delete(`${B}/campaigns/:id`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
@@ -483,6 +534,16 @@ export function adminRoutes(r, app) {
   });
   r.patch(`${B}/flows/:id`, ({ brand, params, body }) => {
     const f = own('flows', params.id, brand.id);
+    // A mistyped reply-to is refused, not quietly dropped.
+    const checkSteps = (steps, depth = 0) => {
+      if (!Array.isArray(steps) || depth > 6) return;
+      for (const s of steps) {
+        if (!s || typeof s !== 'object') continue;
+        if (s.type === 'email' && String(s.reply_to || '').trim() && !cleanReplyTo(s.reply_to)) fail(400, `The reply-to address in "${str(s.name || s.subject, 60) || 'an email'}" does not look right.`);
+        if (s.type === 'split') { checkSteps(s.yes, depth + 1); checkSteps(s.no, depth + 1); }
+      }
+    };
+    checkSteps(body.steps);
     db.run('UPDATE flows SET name = ?, kind = ?, trigger_def = ?, reentry = ?, exit_event = ?, steps = ?, updated_at = ? WHERE id = ?',
       str(body.name ?? f.name, 120).trim() || f.name, body.kind ? (body.kind === 'transactional' ? 'transactional' : 'marketing') : f.kind,
       body.trigger ? JSON.stringify(cleanTrigger(body.trigger)) : f.trigger_def, REENTRY.includes(body.reentry) ? body.reentry : f.reentry,

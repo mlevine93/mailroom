@@ -4,10 +4,11 @@ import { parse } from './db.js';
 import { rand } from './crypto.js';
 import { cleanRules } from './rules.js';
 import { cleanSteps, cleanTrigger, walkSteps } from './flows.js';
-import { themeOf } from './render.js';
+import { themeOf, cleanBlocks } from './render.js';
+import { cleanRichHtml } from '../web/richtext.js';
 
 const FORMAT = 'mailroom-brand';
-const LIMITS = { lists: 200, segments: 200, templates: 500, flows: 200, forms: 100 };
+const LIMITS = { lists: 200, segments: 200, templates: 500, flows: 200, forms: 100, signatures: 50 };
 const MAX_BYTES = 24 * 1024 * 1024;
 // A condition on someone's name or address, or a value that looks like an email or phone number, can single out a real person.
 const PERSONAL_FIELDS = ['email', 'first_name', 'last_name'];
@@ -41,9 +42,14 @@ function mapRules(rules, map) {
   });
   return r;
 }
-function mapSteps(steps, map) {
+// Signature blocks point at signature ids, which are new in the imported brand. Unknown ones fall back to the default.
+function mapSigBlocks(blocks, sigMap) {
+  for (const b of blocks) if (b.type === 'signature') b.signature_id = sigMap.get(Number(b.signature_id)) || 0;
+  return blocks;
+}
+function mapSteps(steps, map, sigMap = new Map()) {
   const out = cleanSteps(steps);
-  walkSteps(out, (s) => { if (s.type === 'split') s.rules = mapRules(s.rules, map); });
+  walkSteps(out, (s) => { if (s.type === 'split') s.rules = mapRules(s.rules, map); if (s.type === 'email') mapSigBlocks(s.blocks, sigMap); });
   return out;
 }
 function mapTrigger(t, map) {
@@ -68,7 +74,7 @@ export function exportBrand(app, brandId) {
     },
     lists: db.all('SELECT id, name, description FROM lists WHERE brand_id = ? ORDER BY id', brandId),
     segments: db.all('SELECT name, rules FROM segments WHERE brand_id = ? ORDER BY id', brandId).map((s) => ({ name: s.name, rules: scrubRules(parse(s.rules, {}), dropped) })),
-    templates: db.all('SELECT name, subject, preheader, mode, blocks, html FROM templates WHERE brand_id = ? ORDER BY id', brandId).map((t) => ({ ...t, blocks: parse(t.blocks, []) })),
+    templates: db.all('SELECT name, subject, preheader, mode, blocks, html, from_name, reply_to FROM templates WHERE brand_id = ? ORDER BY id', brandId).map((t) => ({ ...t, blocks: parse(t.blocks, []) })),
     flows: db.all('SELECT name, kind, trigger_def, reentry, exit_event, steps FROM flows WHERE brand_id = ? ORDER BY id', brandId)
       .map((f) => {
         const t = parse(f.trigger_def, {});
@@ -76,6 +82,7 @@ export function exportBrand(app, brandId) {
         return { name: f.name, kind: f.kind, trigger: t, reentry: f.reentry, exit_event: f.exit_event, steps: scrubSteps(parse(f.steps, []), dropped) };
       }),
     forms: db.all('SELECT name, list_id, config FROM forms WHERE brand_id = ? ORDER BY id', brandId).map((f) => ({ name: f.name, list_id: f.list_id, config: parse(f.config, {}) })),
+    signatures: db.all('SELECT id, name, html, is_default FROM signatures WHERE brand_id = ? ORDER BY id', brandId).map((s) => ({ ...s, is_default: !!s.is_default })),
   };
   out.notes = dropped.n ? [`${dropped.n} rule condition(s) that could single out a real person were replaced with one that matches nobody. Rebuild them after importing.`] : [];
   for (const [k, max] of Object.entries(LIMITS)) if (out[k].length > max) throw Object.assign(new Error(`This brand has more ${k} than a brand file can carry (${max}).`), { status: 400 });
@@ -113,16 +120,28 @@ export function importBrand(app, data) {
     for (const s of (data.segments || [])) {
       db.run('INSERT INTO segments(brand_id, name, rules, created_at) VALUES(?,?,?,?)', id, str(s.name, 120) || 'Segment', JSON.stringify(mapRules(s.rules, map)), now);
     }
+    const sigMap = new Map();
+    let firstDefault = true;
+    for (const s of (data.signatures || [])) {
+      const def = !!s.is_default && firstDefault;
+      if (def) firstDefault = false;
+      // Names must stay unique (case aside), because {% signature "Name" %} picks by name.
+      const base = str(s.name, 76).replace(/"/g, '').trim() || 'Signature';
+      let name = base;
+      for (let n = 2; db.get('SELECT 1 AS x FROM signatures WHERE brand_id = ? AND lower(name) = lower(?)', id, name); n++) name = `${base} (${n})`;
+      const sid = db.insert('INSERT INTO signatures(brand_id, name, html, is_default, created_at, updated_at) VALUES(?,?,?,?,?,?)', id, name, cleanRichHtml(str(s.html, 50000)), def ? 1 : 0, now, now);
+      if (Number(s.id)) sigMap.set(Number(s.id), sid);
+    }
     for (const t of (data.templates || [])) {
-      db.run('INSERT INTO templates(brand_id, name, subject, preheader, mode, blocks, html, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      db.run('INSERT INTO templates(brand_id, name, subject, preheader, mode, blocks, html, from_name, reply_to, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
         id, str(t.name, 120) || 'Email', str(t.subject, 300), str(t.preheader, 300), t.mode === 'html' ? 'html' : 'blocks',
-        JSON.stringify(Array.isArray(t.blocks) ? t.blocks.slice(0, 80) : []), str(t.html, 400000), now, now);
+        JSON.stringify(mapSigBlocks(cleanBlocks(t.blocks), sigMap)), str(t.html, 400000), str(t.from_name, 120).replace(/["\r\n<>]/g, '').trim(), email(t.reply_to), now, now);
     }
     let flows = 0;
     for (const f of (data.flows || [])) {
       db.run(`INSERT INTO flows(brand_id, name, status, kind, trigger_def, reentry, exit_event, steps, created_at, updated_at) VALUES(?,?,'draft',?,?,?,?,?,?,?)`,
         id, str(f.name, 120) || 'Automation', f.kind === 'transactional' ? 'transactional' : 'marketing', JSON.stringify(mapTrigger(f.trigger, map)),
-        ['once', 'one_at_a_time', 'always'].includes(f.reentry) ? f.reentry : 'once', str(f.exit_event, 120), JSON.stringify(mapSteps(f.steps, map)), now, now);
+        ['once', 'one_at_a_time', 'always'].includes(f.reentry) ? f.reentry : 'once', str(f.exit_event, 120), JSON.stringify(mapSteps(f.steps, map, sigMap)), now, now);
       flows++;
     }
     for (const f of (data.forms || [])) {

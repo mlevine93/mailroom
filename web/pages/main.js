@@ -1,4 +1,4 @@
-import { h, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, empty, pagehead, pager, num, pct, when, ago, link, copy, icon } from '../ui.js';
+import { h, fill, api, B, state, toast, act, modal, confirmBox, field, input, textarea, select, check, pill, empty, pagehead, pager, num, pct, when, ago, link, copy, icon } from '../ui.js';
 import { avatar, newBrandDialog, rerender } from '../app.js';
 
 const stat = (value, label, sub) => h('div', { class: 'card stat' }, h('b', {}, value), h('span', {}, label), sub ? h('small', { class: 'muted' }, sub) : null);
@@ -98,7 +98,7 @@ export async function outboxPage() {
   const table = h('div', { class: 'card flush' });
   async function load() {
     const d = await api('GET', B(`/messages?status=${q.status}&kind=${q.kind}&page=${q.page}`));
-    table.replaceChildren(d.rows.length ? h('table', {},
+    fill(table, d.rows.length ? h('table', {},
       h('thead', {}, h('tr', {}, ['To', 'Subject', 'From', 'Status', 'When'].map((x) => h('th', {}, x)))),
       h('tbody', {}, d.rows.map((m) => h('tr', { class: 'click', tabindex: '0', onclick: () => showMessage(m.id), onkeydown: (e) => { if (e.key === 'Enter') showMessage(m.id); } },
         h('td', {}, m.to_email), h('td', {}, m.subject || h('span', { class: 'muted' }, 'Built when it sends')),
