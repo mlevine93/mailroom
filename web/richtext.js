@@ -65,15 +65,9 @@ function cleanStyle(raw) {
 
 // Finds the next tag from position `from` and reads its attributes the way a browser does. One pass, no backtracking.
 // attrs: [{ name, value, start, end }], where start and end mark the value as written, quotes included.
-// With raw on, an element or comment whose content is not HTML also gets rawEnd: where that content stops.
-const RAW = new Set(['style', 'script', 'title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes']);
 const WS = /[ \t\n\f\r]/; // what HTML counts as a space; a non-breaking space is not one
-export function nextTag(src, from, raw = false) {
+export function nextTag(src, from) {
   for (let i = src.indexOf('<', from); i !== -1; i = src.indexOf('<', i + 1)) {
-    if (raw && src.startsWith('<!--', i)) {
-      const stop = src.indexOf('-->', i + 2);
-      return { index: i, end: i + 4, rawEnd: stop === -1 ? src.length : stop + 3, closing: false, name: '!--', attrs: [], selfClosing: false };
-    }
     let j = i + 1;
     const closing = src[j] === '/';
     if (closing) j++;
@@ -106,14 +100,7 @@ export function nextTag(src, from, raw = false) {
         attrs.push({ name, value: src.slice(start, j), start, end: j });
       }
     }
-    const name = m[0].toLowerCase();
-    const tag = { index: i, end: j + 1, closing, name, attrs, selfClosing };
-    if (raw && !closing && RAW.has(name)) {
-      const close = new RegExp(`</${name}[ \\t\\n\\f\\r/>]`, 'gi');
-      close.lastIndex = tag.end;
-      tag.rawEnd = close.exec(src)?.index ?? src.length;
-    }
-    return tag;
+    return { index: i, end: j + 1, closing, name: m[0].toLowerCase(), attrs, selfClosing };
   }
   return null;
 }
@@ -133,9 +120,9 @@ export function cleanRichHtml(input, opts = {}) {
   let dropDepth = 0;
   let last = 0;
   const text = (s) => s.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  for (let m; (m = nextTag(src, last, true));) {
+  for (let m; (m = nextTag(src, last));) {
     if (!dropping) out += text(src.slice(last, m.index));
-    last = m.selfClosing ? m.end : m.rawEnd ?? m.end; // <title/> inside a pasted svg has no content to skip
+    last = m.end;
     const closing = m.closing;
     const name = m.name;
     if (dropping) {

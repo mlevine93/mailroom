@@ -11,9 +11,9 @@ const IF_TAG = /\{%\s*(if|elif|else|endif)\b\s*([^%]*?)\s*%\}/g;
 
 // {% if event.kind == 'letter' %} ... {% elif event.letter_no %} ... {% else %} ... {% endif %}
 // Supports: a value on its own (true when filled in), ==, !=, not, and, or. Blocks can be nested.
-function condition(source, ctx) {
+function condition(source, ctx, coded) {
   const quoted = [];
-  const expr = decode(source).replace(/'[^']*'|"[^"]*"/g, (m) => { quoted.push(m.slice(1, -1)); return `\u0000${quoted.length - 1}\u0000`; });
+  const expr = (coded ? decode(source) : String(source)).replace(/'[^']*'|"[^"]*"/g, (m) => { quoted.push(m.slice(1, -1)); return `\u0000${quoted.length - 1}\u0000`; });
   const value = (t) => {
     const s = t.trim();
     const q = /^\u0000(\d+)\u0000$/.exec(s);
@@ -34,7 +34,7 @@ function condition(source, ctx) {
   return expr.split(/\s+or\s+/).some((part) => part.split(/\s+and\s+/).every(one));
 }
 
-export function applyConditionals(str, ctx) {
+export function applyConditionals(str, ctx, coded = false) {
   const src = String(str ?? '');
   if (!src.includes('{%')) return src;
   const root = { parts: [] };
@@ -59,7 +59,7 @@ export function applyConditionals(str, ctx) {
   root.parts.push(src.slice(last));
   const out = (parts) => parts.map((p) => {
     if (typeof p === 'string') return p;
-    const hit = p.branches.find((b) => b.cond === null || condition(b.cond, ctx));
+    const hit = p.branches.find((b) => b.cond === null || condition(b.cond, ctx, coded));
     return hit ? out(hit.parts) : '';
   }).join('');
   return out(root.parts);
@@ -99,7 +99,7 @@ function applyFilters(value, filters) {
 // Replace merge tags. With escape on, values are HTML-escaped (the template itself is trusted, the data is not).
 export function renderTags(str, ctx, { escape = true } = {}) {
   const out = (v) => (escape ? esc(v) : String(v ?? ''));
-  return applyConditionals(str, ctx)
+  return applyConditionals(str, ctx, escape)
     .replace(UNSUB_URL_TAG, () => out(ctx.unsubscribe_url || '#'))
     .replace(UNSUB_TAG, (_, _q, label) =>
       escape ? `<a href="${esc(ctx.unsubscribe_url || '#')}">${esc(label || 'Unsubscribe')}</a>` : String(ctx.unsubscribe_url || ''))
@@ -112,7 +112,7 @@ export function renderTags(str, ctx, { escape = true } = {}) {
 
 const safeUrl = (u) => {
   const s = String(u || '').trim();
-  return /^(https?:\/\/|mailto:|tel:|\{\{|#|\u0000)/i.test(s) ? s : s ? 'https://' + s.replace(/^\/+/, '') : '#';
+  return /^(https?:\/\/|mailto:|tel:|sms:|\{\{|#|\u0000)/i.test(s) ? s : s ? 'https://' + s.replace(/^\/+/, '') : '#';
 };
 
 // Small, safe subset of markdown for text blocks: **bold**, *italic*, [label](url), blank line = new paragraph.
@@ -238,17 +238,16 @@ export function pickSignature(sigs, id) {
 }
 // {% signature %} puts in the default signature, {% signature "Name" %} a named one. Works in pasted HTML too.
 const SIG_TAG = /\{%\s*signature\s*(?:(['"])(.*?)\1)?\s*%\}/g;
-// The name in a tag may be written with character codes ("Pat &amp; Sam"), as rich text stores it. Stored names never hold codes.
-const findSignature = (list, written) => list.find((s) => String(s.name).toLowerCase() === decode(written).toLowerCase());
+// The name in a tag may be written with character codes ("Pat &amp; Sam"), as rich text stores it. A stored name may hold
+// codes too (names saved by older versions), so that is the second choice.
+function findSignature(list, written) {
+  const want = decode(written).toLowerCase();
+  return list.find((s) => String(s.name).toLowerCase() === want) || list.find((s) => decode(s.name).toLowerCase() === want);
+}
 function outsideTags(html, fn) {
   const src = String(html);
   let out = ''; let last = 0;
-  for (let m; (m = nextTag(src, last, true));) {
-    // Styles and the like are copied as they are; Outlook's conditional comments hold HTML that counts.
-    const end = m.name === '!--' || m.selfClosing ? m.end : m.rawEnd ?? m.end;
-    out += fn(src.slice(last, m.index)) + src.slice(m.index, end);
-    last = end;
-  }
+  for (let m; (m = nextTag(src, last));) { out += fn(src.slice(last, m.index)) + src.slice(m.index, m.end); last = m.end; }
   return out + fn(src.slice(last));
 }
 // A renamed signature takes its {% signature "Name" %} tags with it.
@@ -286,33 +285,38 @@ const labelText = (label, t) => String(label).replace(SIG_TAG, (_, _q, name) => 
 });
 
 // Last line of defence for every link and image address in the finished email: a merged-in value must never
-// make a script or file link, even when it hides the scheme behind spaces, control characters or character codes.
-// The inside of a style block or comment is checked on its own, so nothing in it can swallow a real link further on.
-function neuterLinks(html, raw = true) {
-  const bad = (v, link) => {
+// make a script link, even when it hides the scheme behind spaces, control characters or character codes.
+function neuterLinks(html) {
+  const bad = (v, attr) => {
     // Browsers read every digit, leading zeros included; anything out of range becomes a harmless space here.
     const code = (digits, base) => { const n = digits.length > 8 ? -1 : parseInt(digits, base); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' '; };
     const s = String(v).replace(/&#x0*([0-9a-f]+);?/gi, (_, n) => code(n, 16))
       .replace(/&#0*(\d+);?/g, (_, n) => code(n, 10)).replace(/&colon;/gi, ':').replace(/&[a-z]+;?/gi, '')
       .replace(/[\u0000-\u0020\u007f-\u00a0\u200b-\u200d\u2028\u2029\ufeff]/g, '').toLowerCase();
-    const scheme = /^([a-z][a-z0-9+.-]*):/.exec(s)?.[1];
-    if (!scheme) return false;
-    // Only addresses an inbox should open. Inline images (data:, cid:) in pasted HTML are left alone.
-    return !(link ? ['https', 'http', 'mailto', 'tel', 'sms'] : ['https', 'http', 'data', 'cid']).includes(scheme);
+    // data: images in pasted HTML are left alone; a data: link is not.
+    return /^(javascript|vbscript|livescript):/.test(s) || (/^data:/.test(s) && /href/i.test(attr));
   };
-  let out = ''; let last = 0;
-  for (let m; (m = nextTag(html, last, raw));) {
-    for (const a of m.attrs) {
-      const link = a.name === 'href' || a.name === 'xlink:href';
-      if (a.start < 0 || !(link || a.name === 'src') || !bad(a.value, link)) continue;
-      out += html.slice(last, a.start) + '"#"';
-      last = a.end;
-    }
-    out += html.slice(last, m.end);
+  return html
+    .replace(/(\s(href|src)\s*=\s*)(["'])([\s\S]*?)\3/gi, (m, a, attr, q, v) => (bad(v, attr) ? `${a}${q}#${q}` : m))
+    .replace(/(\s(href|src)\s*=\s*)([^\s"'>]+)/gi, (m, a, attr, v) => (bad(v, attr) ? `${a}"#"` : m));
+}
+
+// True when the finished HTML holds an <a> people can see and click that goes to this person's unsubscribe page.
+// A mention in a title, a comment, a style block or plain text does not count.
+function hasUnsubscribeLink(html, url) {
+  const src = html.replace(/<!--[\s\S]*?(-->|$)/g, '')
+    .replace(/<(style|script|title|textarea|template|noscript|xmp|iframe|svg|math|select)\b[\s\S]*?(<\/\1\s*>|$)/gi, '');
+  let last = 0;
+  for (let m; (m = nextTag(src, last));) {
     last = m.end;
-    if (m.rawEnd > m.end) { out += neuterLinks(html.slice(m.end, m.rawEnd), false); last = m.rawEnd; }
+    if (m.name !== 'a' || m.closing) continue;
+    const attr = (n) => m.attrs.find((a) => a.name === n)?.value;
+    if (decode(attr('href') ?? '').trim() !== url || attr('hidden') != null || /display\s*:\s*none/i.test(attr('style') || '')) continue;
+    const close = src.slice(m.end).search(/<\/a\b|<a\b/i);
+    const inside = close === -1 ? src.slice(m.end) : src.slice(m.end, m.end + close);
+    if (/<img\b/i.test(inside) || stripHtml(inside)) return true;
   }
-  return out + html.slice(last);
+  return false;
 }
 
 function footerHtml(brand, t, marketing) {
@@ -335,18 +339,18 @@ export function buildEmail(brand, content, ctx, { marketing = true } = {}) {
   let text;
   if (content.mode === 'html') {
     html = String(content.html || '');
-    // A marketing email always carries a working unsubscribe link, even if the pasted HTML forgot one.
     // Notes for the author never reach the inbox, and tags inside them must not count as a real unsubscribe link.
     // Outlook's conditional markers (<!--[if mso]> ... <![endif]--> and <!--<![endif]-->) are kept.
     html = html.replace(/<!--(?!\[if|<!\[|>)[\s\S]*?-->/g, '');
     html = applySignatureTags(html, t);
     // Settle if/else first, so an unsubscribe link sitting in a branch that is not shown does not count.
     html = applyConditionals(html, ctx);
-    if (marketing && !/\{\{\s*unsubscribe_url\s*\}\}|\{%\s*unsubscribe/i.test(html)) {
-      const f = footerHtml(brand, t, true);
-      html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `<center>${f}</center></body>`) : html + `<center>${f}</center>`;
-    }
     html = renderTags(html, ctx);
+    // A marketing email always carries a working unsubscribe link, even if the pasted HTML forgot one.
+    if (marketing && !hasUnsubscribeLink(html, ctx.unsubscribe_url || '#')) {
+      const f = `<center>${renderTags(footerHtml(brand, t, true), ctx)}</center>`;
+      html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, () => f + '</body>') : html + f;
+    }
     // Preview text: the hidden first line that inboxes show after the subject. Added after the merge, so it is filled in exactly once.
     if (preheader) {
       const pre = `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">${esc(preheader)}</div>`;

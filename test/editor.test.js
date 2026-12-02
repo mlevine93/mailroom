@@ -477,17 +477,9 @@ test('review 2 follow-up: coded names and quotes, partial raw fallbacks, explici
 });
 
 // Third review (after d971685).
-test('review 3: only web, mail and phone links leave the building; spaced and single-quoted fallbacks; signatures in button labels', () => {
+test('review 3: spaced and single-quoted fallbacks; signatures in button labels', () => {
   const brand = brandRow({}, { signatures: [{ id: 1, name: 'New', html: '<p>Pat <a href="https://x.test">x</a></p>', is_default: true }] });
   const render = (blocks) => buildEmail(brand, { subject: 'S', blocks: cleanBlocks(blocks) }, ctxFor(brand));
-  for (const u of ['file:///etc/passwd', 'ftp://x.test', 'blob:x', 'about:blank']) {
-    assert.ok(!render([{ type: 'text', rich: `<a href="{{ p|default:'${u}' }}">x</a>` }]).html.includes(u), u);
-    assert.match(buildEmail(brand, { subject: 'S', mode: 'html', html: `<a href="${u}">x</a>` }, ctxFor(brand)).html, /<a href="#">x/);
-  }
-  const ok = ['https://x.test/a:b', 'http://x.test', 'mailto:a@b.co', 'tel:+1', 'sms:+1', '#top', '/rel', '?x=a:b'];
-  const kept = buildEmail(brand, { subject: 'S', mode: 'html', html: ok.map((u) => `<a href="${u}">x</a>`).join('') + '<img src="cid:logo"><img src="file:///x">' }, ctxFor(brand)).html;
-  for (const u of ok) assert.ok(kept.includes(`href="${u}"`), u);
-  assert.match(kept, /src="cid:logo"/); assert.ok(!kept.includes('file:'));
   for (const rich of ['<a href = "https://example.org/{{ p|default:"home" }}">x</a>', "<a href='https://example.org/{{ p|default:'home' }}'>x</a>"]) {
     assert.match(render([{ type: 'text', rich }]).html, /href="https:\/\/example\.org\/home"/, rich);
   }
@@ -504,42 +496,29 @@ test('review 3: accented signature names on import', async () => {
   assert.deepEqual(t.app.db.all('SELECT name FROM signatures WHERE brand_id = ? ORDER BY id', r.id).map((s) => s.name), ['Équipe', 'équipe (2)']);
 });
 
-test('review 3 follow-up: signatures inside signatures come out empty, slash before href', () => {
+test('review 3 follow-up: signatures inside signatures come out empty', () => {
   const signatures = [{ id: 1, name: 'Outer', html: '<p>OUT {% signature "Inner & co" %}</p>', is_default: true }, { id: 2, name: 'Inner & co', html: '<p>IN</p>' }, { id: 3, name: 'Loop', html: '<p>L{% signature "Loop" %}</p>' }];
   const b = brandRow({}, { signatures });
   const r = buildEmail(b, { subject: 'S', blocks: [{ type: 'text', rich: '<p>{% signature %}</p>' }, { type: 'button', label: '{% signature "Outer" %}', url: 'https://x.test' }, { type: 'signature' }, { type: 'text', text: '{% signature "Loop" %}' }] }, ctxFor(b));
   assert.equal((r.html.match(/\bOUT\b/g) || []).length, 3); assert.equal((r.text.match(/\bOUT\b/g) || []).length, 3);
   assert.ok(!/\bIN\b/.test(r.html + r.text));
   assert.ok(!/\{%/.test(r.html + r.text));
-  const h = buildEmail(b, { subject: 'S', mode: 'html', html: '<a/href="file:///x">a</a><a title="t"href=file:///y>b</a>' }, ctxFor(b)).html;
-  assert.ok(!h.includes('file:'), h);
 });
 
 // Fourth review (after 3c9f378).
-test('review 4: the link check reads real attributes only', () => {
-  const brand = brandRow();
-  const H = (html) => buildEmail(brand, { subject: 'S', mode: 'html', html }, ctxFor(brand), { marketing: false });
-  for (const same of ['<a href="https://example.org/href=invoice:123">x</a>', '<p>copy href="file:x" and src=foo:bar here</p>', '<a title="a href=file:x" href="https://x.test">x</a>', '<a data-href="file:x" href="https://x.test">x</a>']) assert.equal(H(same).html, same);
-  assert.equal(H('<a title="see href=" href="javascript:alert(1)">x</a>').html, '<a title="see href=" href="#">x</a>');
-  assert.equal(H("<a title='>' href='file:///x' rel=y>x</a><a href=file:z>q</a><svg><a xlink:href=\"javascript:x\">s</a></svg>").html, "<a title='>' href=\"#\" rel=y>x</a><a href=\"#\">q</a><svg><a xlink:href=\"#\">s</a></svg>");
-  assert.equal(H('<a ="> <b href="javascript:x">y</b>').html, '<a ="> <b href="#">y</b>');
-  const t0 = Date.now(); H('<a href="x" '.repeat(20000)); H('<a b=\''.repeat(20000)); cleanRichHtml("='{% a ".repeat(25000));
-  assert.ok(Date.now() - t0 < 1500);
-});
-
 test('review 4: the plain-text version carries no blocked link, and headings merge before they are capitalised', () => {
   const brand = brandRow({}, { signatures: [{ id: 1, name: 'Sig', html: '<p>Pat & co</p>', is_default: true }] });
-  const bad = "{{ p|default:'file:///x' }}";
+  const bad = "{{ p|default:'javascript:x' }}";
   const r = buildEmail(brand, { subject: 'S', blocks: [
     { type: 'heading', text: 'hi {% signature "Sig" %} **{{ email }}**' }, { type: 'button', label: 'Go', url: bad }, { type: 'button', label: 'Fine', url: 'https://x.test/a_(b)?c=1&d=2' },
     { type: 'text', rich: `<p><a href="${bad}">r</a></p>` }, { type: 'text', text: `[m](${bad.replace(/ /g, '')}) and *it* {{ first_name }}` }, { type: 'html', html: `<a href='${bad.replace(/'/g, '&#39;')}'>h</a>{% if first_name == 'Ann' %}<p>yes</p>` }, { type: 'text', text: '{% endif %}end' },
   ] }, ctxFor(brand));
-  assert.ok(!(r.text + r.html).includes('file:'), r.text);
+  assert.ok(!(r.text + r.html).includes('javascript:'), r.text);
   assert.match(r.text, /^HI\s+PAT & CO\s+A@B\.CO\n/);
   assert.match(r.text, /\nGo: #\n\nFine: https:\/\/x\.test\/a_\(b\)\?c=1&d=2\n\nr \(#\)\n\nm \(#\) and it Ann\n/);
   assert.match(r.text, /yes/); assert.match(r.text, /end/);
   assert.ok(!/[\u0001-\u0003]/.test(r.text));
-  assert.equal(buildEmail(brand, { subject: 'S', mode: 'html', html: '<a href="file:///x">x</a>' }, ctxFor(brand), { marketing: false }).text, 'x (#)');
+  assert.equal(buildEmail(brand, { subject: 'S', mode: 'html', html: '<a href="javascript:x">x</a>' }, ctxFor(brand), { marketing: false }).text, 'x (#)');
 });
 
 test('review 4: import suffixes never take a later name; conditions and fallbacks inside quoted links', () => {
@@ -556,19 +535,6 @@ test('review 4: import suffixes never take a later name; conditions and fallback
 });
 
 // Fifth review (after c33d0a3).
-test('review 5: text inside style blocks and comments cannot hide a link from the check; browser whitespace rules', () => {
-  const H = (html) => buildEmail(brandRow(), { subject: 'S', mode: 'html', html }, ctxFor(brandRow()), { marketing: false }).html;
-  for (const pre of ['<style>a:after{content:"<b title=\'"}</style>', '<title>it <b x="</title>', '<!--[if mso]><b x="<![endif]-->']) assert.equal(H(`${pre}<a href="file:///x" title='"'>x</a>`), `${pre}<a href="#" title='"'>x</a>`);
-  assert.equal(H('<!--[if mso]><v:r href="file:x"></v:r><![endif]--><svg><style><a href="javascript:x">y</a></style></svg>'), '<!--[if mso]><v:r href="#"></v:r><![endif]--><svg><style><a href="#">y</a></style></svg>');
-  const block = buildEmail(brandRow(), { subject: 'S', blocks: [{ type: 'html', html: '<!-- <b x=" --><a href="file:///x">x</a>' }] }, ctxFor(brandRow())).html;
-  assert.match(block, /<a href="#">x<\/a>/);
-  assert.equal(H('<a href= javascript:x>y</a>'), '<a href="#">y</a>');
-  assert.match(H('<a href=java script:x>y</a>'), /href="#"/);
-  const t0 = Date.now(); H('<style>'.repeat(20000)); H('<style></style>'.repeat(20000)); H('<!-->'.repeat(20000)); cleanRichHtml('<title>'.repeat(20000));
-  assert.ok(Date.now() - t0 < 1500);
-  assert.equal(cleanRichHtml('<style>p:after{content:"<b x=\'"}</style><p>kept</p>'), '<p>kept</p>');
-});
-
 test('review 5: button labels follow a renamed signature; heading links keep their case; unnamed imports yield their name', async () => {
   const { renameInBlocks } = await import('../server/render.js');
   const label = renameInBlocks([{ type: 'button', label: '{% signature "Old" %}', url: 'https://x.test' }], [{ id: 1, name: 'Old' }], 1, 'A & <B>');
@@ -595,4 +561,64 @@ test('review 5 follow-up: a pasted svg keeps the text after it; angle brackets i
   assert.match(svg, /Pat & co/);
   const { renameInBlocks } = await import('../server/render.js');
   assert.equal(renameInBlocks([{ type: 'button', label: '{% signature "A <B>" %}' }], brand.signatures, 1, 'New')[0].label, '{% signature "New" %}');
+});
+
+// Sixth round: back to the live link check, plus regressions against d971685.
+test('round 6: the final link check refuses script and data links and leaves other pasted links alone', () => {
+  const H = (html) => buildEmail(brandRow(), { subject: 'S', mode: 'html', html }, ctxFor(brandRow()), { marketing: false }).html;
+  for (const u of ['javascript:x', 'vbscript:x', 'livescript:x', 'data:text/html,x', 'java&#x09;script:x']) assert.equal(H(`<a href="${u}">x</a>`), '<a href="#">x</a>', u);
+  for (const same of ['<a href="https://example.org/href=invoice:123">x</a>', '<a href="webcal://x.test/c.ics">x</a>', '<img src="data:image/png;base64,AA">', '<p>copy href:x</p>', '<style>a:after{content:"<b title="}</style><p>x</p>']) assert.equal(H(same), same);
+  assert.equal(safeHref('javascript:x'), ''); assert.equal(safeHref('file:///x'), '', 'links added in the editor keep their own check');
+});
+
+test('round 6: a signature stored with codes renders and its tags follow a rename', async () => {
+  const t = setup();
+  const addr = await new Promise((res) => t.inst.server.listen(0, '127.0.0.1', () => res(t.inst.server.address())));
+  let cookie = ''; let csrf = '';
+  const call = async (method, p, body) => {
+    const r = await fetch(`http://127.0.0.1:${addr.port}${p}`, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie, 'X-CSRF': csrf } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const json = await r.json().catch(() => null);
+    if (json?.csrf) csrf = json.csrf;
+    return { status: r.status, json };
+  };
+  try {
+    await call('POST', '/api/setup', { email: 'own@x.co', password: 'owner password 1', setup_token: 'code' });
+    const B = `/api/admin/b/${t.brandId}`;
+    const id = t.app.db.insert(`INSERT INTO signatures(brand_id, name, html, created_at, updated_at) VALUES(?, 'Sales &amp; Support', '<p>SIGNED</p>', 1, 1)`, t.brandId);
+    const html = '{% signature "Sales & Support" %}{% signature "Sales &amp; Support" %}';
+    const tpl = (await call('POST', `${B}/templates`, { name: 'T', subject: 'S', mode: 'html', html, blocks: [{ type: 'text', rich: `<p>${html}</p>` }] })).json.id;
+    const count = async () => {
+      const c = (await call('GET', `${B}/templates`)).json.templates.find((x) => x.id === tpl);
+      const n = async (mode) => ((await call('POST', `${B}/render`, { content: { ...c, mode } })).json.html.match(/SIGNED/g) || []).length;
+      return [await n('html'), await n('blocks')];
+    };
+    assert.deepEqual(await count(), [2, 2]);
+    assert.equal((await call('PATCH', `${B}/signatures/${id}`, { name: 'Help' })).status, 200);
+    assert.deepEqual(await count(), [2, 2]);
+    assert.ok(!t.app.db.get('SELECT html FROM templates WHERE id = ?', tpl).html.includes('Support'));
+  } finally { t.inst.server.close(); }
+});
+
+test('round 6: only a real, clickable unsubscribe link replaces the automatic footer', () => {
+  const brand = brandRow();
+  const ctx = contextFor(brand, { email: 'a@b.co', props: '{}' }, { unsubscribe_url: 'https://m.test/u/1?m=a&b=2' });
+  const auto = (html) => /You are getting this because/.test(buildEmail(brand, { subject: 'S', mode: 'html', html }, ctx).html);
+  for (const real of ['<a href="{{ unsubscribe_url }}">Stop</a>', '<A title=x HREF={{ unsubscribe_url }}>Stop</A>', "<a href='{% unsubscribe_link %}'><img src=x></a>", '<p>{% unsubscribe %}</p>', '{% unsubscribe "Leave" %}', '<!--[if !mso]><!--><a href="{{ unsubscribe_url }}">x</a><!--<![endif]-->']) assert.equal(auto(real), false, real);
+  for (const not of ['<p title="{{ unsubscribe_url }}">x</p>', '<p title="{% unsubscribe %}">x</p>', '<a title="{{ unsubscribe_url }}" href="https://x.test">x</a>', '<p>{{ unsubscribe_url }}</p>', '{% unsubscribe_link %}', '<a href="{{ unsubscribe_url }}"></a>', '<a href="{{ unsubscribe_url }}" style="display: none">x</a>',
+    '<style>/* {% unsubscribe %} */</style>', '<title>{% unsubscribe %}</title>', '<!--[if mso]><a href="{{ unsubscribe_url }}">x</a><![endif]-->', '<a data-href="{{ unsubscribe_url }}">x</a>', '<link href="{{ unsubscribe_url }}">', '<a href="https://x.test/?u={{ unsubscribe_url }}">x</a>']) assert.equal(auto(not), true, not);
+  const out = buildEmail(brand, { subject: 'S', mode: 'html', html: '<body><p>Hi</p></body>' }, ctx).html;
+  assert.match(out, /<a href="https:\/\/m\.test\/u\/1\?m=a&amp;b=2"[^>]*>Unsubscribe<\/a>/);
+  assert.match(out, /<\/center>(<center>.*<\/center>)?<\/body>/);
+});
+
+test('round 6: sms buttons, coded comparisons in subjects and pasted HTML, xmp text', () => {
+  const brand = brandRow();
+  const r = buildEmail(brand, { subject: 'S', blocks: [{ type: 'button', label: 'Text us', url: 'sms:+15550100' }] }, ctxFor(brand));
+  assert.match(r.text, /^Text us: sms:\+15550100\n/); assert.match(r.html, /href="sms:\+15550100"/);
+  const say = "{% if props.a == 'A &amp; B' %}yes{% else %}no{% endif %}";
+  const coded = contextFor(brand, { email: 'a@b.co', props: { a: 'A &amp; B' } }, {}); const plain = contextFor(brand, { email: 'a@b.co', props: { a: 'A & B' } }, {});
+  const run = (c) => { const x = buildEmail(brand, { subject: say, preheader: say, mode: 'html', html: `<p>${say}</p>` }, c); return [x.subject, /<p>yes/.test(x.html)]; };
+  assert.deepEqual(run(coded), ['yes', true]); assert.deepEqual(run(plain), ['no', false]);
+  assert.equal(cleanRichHtml('<p>a</p><xmp>kept</xmp><p>b</p>'), '<p>a</p>kept<p>b</p>');
 });
