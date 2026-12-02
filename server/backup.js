@@ -36,8 +36,8 @@ export function listBackups(root, { sizes = false } = {}) {
 
 // Writes one backup folder under `root` and returns it only after the copy has passed its integrity check.
 // `vacuumInto(file)` must write a complete copy of the live database to `file` (SQLite's VACUUM INTO).
-// `needKey`: the saved keys are locked with secret.key, so a copy without that file is not a usable backup.
-export function takeBackup({ vacuumInto, dataDir, root, now = Date.now(), needKey = false }) {
+// `needKey`: the key the app is running with, when it comes from secret.key. A copy whose key file is missing or different could not unlock the saved keys.
+export function takeBackup({ vacuumInto, dataDir, root, now = Date.now(), needKey = '' }) {
   const name = `backup-${stampOf(now)}`;
   const dir = path.join(root, name);
   // Each writer gets its own working folder, so two backups started together cannot touch each other's files.
@@ -55,8 +55,9 @@ export function takeBackup({ vacuumInto, dataDir, root, now = Date.now(), needKe
     } finally { strip.close(); }
     const key = path.join(dataDir, 'secret.key');
     const hasKey = fs.existsSync(key);
-    if (needKey && !hasKey) throw new Error('secret.key is missing from the data folder, so this backup could not unlock the saved keys. Put secret.key back (the newest backup has it). Older backups were kept.');
     if (hasKey) fs.copyFileSync(key, path.join(tmp, 'secret.key'));
+    // Checked on the copy itself, so what is compared is exactly what the backup holds.
+    if (needKey && (!hasKey || fs.readFileSync(path.join(tmp, 'secret.key'), 'utf8').trim() !== needKey)) throw new Error('secret.key is missing or was changed, so this backup could not unlock the saved keys. Put the original secret.key back (the newest backup has it). Older backups were kept.');
     const uploads = path.join(dataDir, 'uploads');
     if (fs.existsSync(uploads)) fs.cpSync(uploads, path.join(tmp, 'uploads'), { recursive: true });
     const check = new DatabaseSync(path.join(tmp, 'mailroom.db'), { readOnly: true });
@@ -96,7 +97,7 @@ export function runBackup(app) {
   const root = backupsDir(app.cfg);
   if (!app.cfg.dataDir) throw Object.assign(new Error('This copy has no data folder to keep backups in.'), { status: 400 });
   try {
-    const made = takeBackup({ vacuumInto: (file) => app.db.raw.prepare('VACUUM INTO ?').run(file), dataDir: app.cfg.dataDir, root, now: app.now(), needKey: app.cfg.keyInFile === true });
+    const made = takeBackup({ vacuumInto: (file) => app.db.raw.prepare('VACUUM INTO ?').run(file), dataDir: app.cfg.dataDir, root, now: app.now(), needKey: app.cfg.keyInFile === true ? app.cfg.secret : '' });
     const removed = pruneBackups(root, backupKeep(app.cfg), app._backupReading);
     app.backupError = null;
     app.log(`backup taken: ${made.name}, ${made.people} people${removed.length ? `; ${removed.length} older backup(s) removed` : ''}`);

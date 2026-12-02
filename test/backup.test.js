@@ -330,11 +330,18 @@ test('a backup without its key is refused and nothing is cleared away', async ()
   const t = setup({ keep: 1 });
   try {
     t.app.cfg.keyInFile = true;
+    t.app.cfg.secret = 'the-key';
     const first = tickBackup(t.app).name;
     fs.rmSync(path.join(t.dataDir, 'secret.key'));
     t.advance(24 * HOUR);
     assert.equal(tickBackup(t.app), null);
-    assert.match(t.app.backupError.message, /secret\.key is missing/);
+    assert.match(t.app.backupError.message, /secret\.key is missing or was changed/);
+    fs.writeFileSync(path.join(t.dataDir, 'secret.key'), 'another-key');
+    t.advance(2 * HOUR);
+    assert.equal(tickBackup(t.app), null, 'a replaced key is refused too');
     assert.deepEqual(t.names(), [first], 'the last copy that holds the key is still there');
+    fs.writeFileSync(path.join(t.dataDir, 'secret.key'), 'the-key');
+    t.advance(2 * HOUR);
+    assert.ok(tickBackup(t.app), 'with the key back, backups go on');
   } finally { await t.close(); }
 });

@@ -15,9 +15,12 @@ export async function settingsPage(args = []) {
   const [keys, sup] = await Promise.all([api('GET', B('/keys')), api('GET', B('/suppressions'))]);
   const v = { name: b.name, from_name: b.from_name, from_email: b.from_email, reply_to: b.reply_to, postal_address: b.postal_address, website: b.website, logo_url: b.logo_url, theme: { ...b.theme } };
   let saved = JSON.stringify(v);
-  setDirty(() => saved !== JSON.stringify(v));
+  // The sending and text cards keep their own drafts; `snap` holds what each looked like when last saved.
+  const snap = {};
+  const changed = (key, draft) => key in snap && snap[key] !== JSON.stringify(draft);
+  setDirty(() => saved !== JSON.stringify(v) || changed('pv', pv) || changed('sv', sv));
   // Saving one card must not throw away edits typed into another.
-  const reload = async () => { if (saved !== JSON.stringify(v)) { await api('PATCH', B(''), v); saved = JSON.stringify(v); } await loadBrands(); rerender(); };
+  const reload = async () => { if (saved !== JSON.stringify(v)) { await api('PATCH', B(''), v); saved = JSON.stringify(v); } await loadBrands(); if (changed('pv', pv) || changed('sv', sv)) return; rerender(); };
 
   // look preview
   const frame = h('iframe', { sandbox: '', title: 'Sample email', style: { width: '100%', height: '430px', border: '1px solid var(--line)', borderRadius: '10px' } });
@@ -60,7 +63,7 @@ export async function settingsPage(args = []) {
           const r = await api('POST', B('/test-send'), { to: state.email, marketing: false, content: { subject: `It works: ${b.name} can send email`, mode: 'blocks', blocks: [{ type: 'text', text: 'This is a test from your own email app. If you are reading it in your inbox, sending is set up correctly.' }] } });
           if (r.message.status === 'sent') toast(`Sent to ${state.email}. Check your inbox (and the spam folder, the first time).`); else toast(`It did not send: ${r.message.reason}`, true);
         }) }, 'Send me a test email') : null,
-        h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), pv); toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
+        h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), pv); snap.pv = JSON.stringify(pv); toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
   }
   drawProvider();
 
@@ -91,7 +94,7 @@ export async function settingsPage(args = []) {
       h('div', { class: 'grid cols-2' },
         field('Fastest pace (texts per minute)', input(sv.sms_settings.rate_per_min, (x) => { sv.sms_settings.rate_per_min = Number(x) || 30; }, { type: 'number', min: 1, max: 600 })),
         field('Country code for numbers typed without one', input(sv.sms_settings.country, (x) => { sv.sms_settings.country = x; }, { inputmode: 'numeric' }), '1 is the US and Canada.')),
-      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), sv); toast('Text message settings saved.'); await reload(); }) }, 'Save text settings'))].filter(Boolean));
+      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: act(async () => { await api('PATCH', B(''), sv); snap.sv = JSON.stringify(sv); toast('Text message settings saved.'); await reload(); }) }, 'Save text settings'))].filter(Boolean));
   }
   drawSms();
 
@@ -216,6 +219,8 @@ await fetch("${base}/api/v1/identify", {
   }
   const panel = (key, ...children) => (panels[key] = h('div', { class: 'tabpanel stack', role: 'tabpanel', id: 'panel-' + key, 'aria-labelledby': 'tab-' + key, hidden: key === memo.tab ? null : '' }, children));
 
+  snap.pv = JSON.stringify(pv);
+  snap.sv = JSON.stringify(sv);
   return h('div', { class: 'stack' },
     h('div', { class: 'pagehead' }, h('div', { class: 'grow' }, h('h1', {}, 'Settings'), h('p', {}, `Everything here applies to ${b.name} only.`))),
     h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Settings sections' }, tabButtons),
