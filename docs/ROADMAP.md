@@ -75,6 +75,7 @@ Built in phases so each one can be checked before the next starts. Status words:
 | Per-email From name and reply-to on campaigns, saved emails and automation emails, also used by test sends | Done | "http: …sender settings" and "automation email: per-email reply-to" tests |
 | Image width and position; button colors; line color; heading color; duplicate a block | Done | "image width and position…" test |
 | Brand file export / import carries signatures and per-email sender settings | Done | "brand file carries signatures" test |
+| Fixed after review: quoted fallbacks in links, addresses without a site, the 80-block limit in the editor, signature renames (tags follow), long signature names on import, wrong-type theme fonts | Done | "review 2" tests |
 | Fixed: font names with quotes (Times New Roman, Georgia, Trebuchet) broke the email's style attribute | Done | "rendered email" test |
 | Fixed: stray "null" text in Settings → Sending service, the empty People list and an automation's Split step (new `fill()` helper in `web/ui.js`) | Done | checked in preview |
 

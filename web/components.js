@@ -1,6 +1,6 @@
 // Shared pieces: the email editor (with live preview), the rich text box and the rule builder used by segments, triggers and splits.
 import { h, fill, api, B, state, toast, act, modal, menu, field, input, textarea, select, seg, icon } from './ui.js';
-import { FONTS, SIZES, cleanRichHtml, markdownToRich, safeHref } from './richtext.js';
+import { FONTS, SIZES, cleanRichHtml, markdownToRich, safeHref, MAX_BLOCKS } from './richtext.js';
 
 const BLOCKS = {
   heading: ['Heading', () => ({ type: 'heading', text: 'A clear headline', size: 'h2', align: 'left' })],
@@ -98,7 +98,7 @@ export function richEditor(html, opts = {}) {
         sel ? null : field('Text to show', input('', (x) => { label = x; }))),
       actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: () => {
         const u = safeHref(url);
-        if (!u) { toast('That link cannot be used. Start it with https://, mailto: or tel:.', true); return; }
+        if (!u) { toast('Use the full web address, such as https://yoursite.com/page (or mailto: or tel:).', true); return; }
         m.close();
         if (sel) cmd('createLink', u);
         else { const a = h('a', { href: u }, label.trim() || u); insertHtml(a.outerHTML); }
@@ -199,6 +199,7 @@ export function emailEditor(content, opts = {}) {
 
   const list = h('div', { class: 'blocks' });
   const move = (i, d) => { const j = i + d; if (j < 0 || j >= c.blocks.length) return; [c.blocks[i], c.blocks[j]] = [c.blocks[j], c.blocks[i]]; draw(); changed(); list.children[j]?.querySelector('button')?.focus(); };
+  const full = () => { if (c.blocks.length < MAX_BLOCKS) return false; toast(`An email can have up to ${MAX_BLOCKS} blocks.`, true); return true; };
   const set = (b, k) => (v) => { b[k] = v; changed(); };
   const colorPick = (b, key, label, fallback) => {
     const reset = h('button', { type: 'button', class: 'btn ghost small', hidden: !b[key], onclick: () => { delete b[key]; inp.value = fallback; reset.hidden = true; changed(); } }, 'Reset');
@@ -245,11 +246,11 @@ export function emailEditor(content, opts = {}) {
       h('header', {}, h('b', {}, BLOCKS[b.type]?.[0] || b.type),
         h('button', { class: 'btn ghost small', 'aria-label': 'Move up', title: 'Move up', disabled: i === 0, onclick: () => move(i, -1) }, icon('up')),
         h('button', { class: 'btn ghost small', 'aria-label': 'Move down', title: 'Move down', disabled: i === c.blocks.length - 1, onclick: () => move(i, 1) }, icon('down')),
-        h('button', { class: 'btn ghost small', 'aria-label': 'Duplicate', title: 'Duplicate', onclick: () => { c.blocks.splice(i + 1, 0, structuredClone(b)); draw(); changed(); } }, icon('copy')),
+        h('button', { class: 'btn ghost small', 'aria-label': 'Duplicate', title: 'Duplicate', onclick: () => { if (full()) return; c.blocks.splice(i + 1, 0, structuredClone(b)); draw(); changed(); } }, icon('copy')),
         h('button', { class: 'btn ghost small', 'aria-label': 'Remove', title: 'Remove', onclick: () => { c.blocks.splice(i, 1); draw(); changed(); } }, icon('x'))),
       blockFields(b))),
     h('div', { class: 'addrow' }, h('span', {}, 'Add'), Object.entries(BLOCKS).map(([k, [label, make]]) =>
-      h('button', { class: 'btn small', onclick: () => { c.blocks.push(make()); draw(); changed(); list.children[c.blocks.length - 1]?.querySelector('input, textarea, [contenteditable]')?.focus(); } }, label))));
+      h('button', { class: 'btn small', onclick: () => { if (full()) return; c.blocks.push(make()); draw(); changed(); list.children[c.blocks.length - 1]?.querySelector('input, textarea, [contenteditable]')?.focus(); } }, label))));
   }
 
   const htmlBox = remember(textarea(c.html, (v) => { c.html = v; changed(); }, { class: 'code', spellcheck: 'false', 'aria-label': 'Email HTML' }));
@@ -258,7 +259,7 @@ export function emailEditor(content, opts = {}) {
     const sigs = await loadSignatures();
     if (!sigs.length) { toast('No saved signatures yet. Add one in Settings → Signatures.', true); return; }
     lastField = htmlBox;
-    menu(anchor, [{ label: 'Put in a tag for' }, { label: 'The default signature', onclick: () => put('{% signature %}') }, ...sigs.map((s) => ({ label: s.name, onclick: () => put(`{% signature "${s.name.replace(/"/g, '')}" %}`) }))]);
+    menu(anchor, [{ label: 'Put in a tag for' }, { label: 'The default signature', onclick: () => put('{% signature %}') }, ...sigs.map((s) => ({ label: s.name, onclick: () => put(`{% signature "${s.name.replace(/"/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}" %}`) }))]);
   } }, 'Insert signature');
   const body = h('div', {});
   const drawBody = () => {

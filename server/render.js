@@ -1,6 +1,6 @@
 // Turns stored email content (blocks or raw HTML) into a finished message for one person.
 import { parse } from './db.js';
-import { cleanRichHtml, nextTag } from '../web/richtext.js';
+import { cleanRichHtml, nextTag, decode, MAX_BLOCKS } from '../web/richtext.js';
 
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
@@ -104,7 +104,8 @@ export function renderTags(str, ctx, { escape = true } = {}) {
     .replace(UNSUB_TAG, (_, _q, label) =>
       escape ? `<a href="${esc(ctx.unsubscribe_url || '#')}">${esc(label || 'Unsubscribe')}</a>` : String(ctx.unsubscribe_url || ''))
     .replace(TAG, (_, path, filters) => {
-      const v = applyFilters(lookup(ctx, path), filters);
+      // In HTML, a tag's own text may be stored with character codes (always so inside href="…"); the value is escaped again below.
+      const v = applyFilters(lookup(ctx, path), escape ? decode(filters) : filters);
       return v == null || typeof v === 'object' ? '' : out(v);
     });
 }
@@ -132,14 +133,14 @@ export const DEFAULT_THEME = {
 };
 // Sizes are chosen in points, like a word processor. 12pt is 16px, the size every email used before sizes could be set.
 export const ptToPx = (pt) => Math.round(pt * 4 / 3 * 10) / 10;
-const hex = (v, d) => (/^#[0-9a-f]{3,8}$/i.test(String(v || '')) ? v : d);
-const FONT_OK = /^[\w\s,'"-]{1,120}$/;
+const hex = (v, d) => (typeof v === 'string' && /^#[0-9a-f]{3,8}$/i.test(v) ? v : d);
+const fontOk = (v) => typeof v === 'string' && /^[\w\s,'"-]{1,120}$/.test(v);
 
 export function themeOf(brand) {
   const t = { ...DEFAULT_THEME, ...(typeof brand.theme === 'string' ? parse(brand.theme, {}) : brand.theme || {}) };
   for (const k of ['bg', 'card', 'text', 'muted', 'primary', 'button_text']) t[k] = hex(t[k], DEFAULT_THEME[k]);
-  t.font = FONT_OK.test(t.font || '') ? t.font : DEFAULT_THEME.font;
-  t.heading_font = FONT_OK.test(t.heading_font || '') ? t.heading_font : t.font;
+  t.font = fontOk(t.font) ? t.font : DEFAULT_THEME.font;
+  t.heading_font = fontOk(t.heading_font) ? t.heading_font : t.font;
   t.font_size = Math.max(8, Math.min(36, Math.round((Number(t.font_size) || 12) * 2) / 2));
   t.link = hex(t.link, t.primary);
   t.radius = Math.max(0, Math.min(32, Number(t.radius) || 0));
@@ -188,7 +189,7 @@ function blockHtml(b, t) {
 const BLOCK_KEYS = ['type', 'text', 'rich', 'align', 'size', 'label', 'url', 'src', 'alt', 'href', 'width', 'html', 'signature_id', 'color', 'text_color'];
 export function cleanBlocks(blocks) {
   if (!Array.isArray(blocks)) return [];
-  return blocks.slice(0, 80).filter((b) => b && typeof b === 'object').map((b) => {
+  return blocks.slice(0, MAX_BLOCKS).filter((b) => b && typeof b === 'object').map((b) => {
     const out = {};
     for (const k of BLOCK_KEYS) if (b[k] != null) out[k] = typeof b[k] === 'number' ? b[k] : String(b[k]).slice(0, k === 'html' || k === 'rich' ? 200000 : 20000);
     if (out.rich != null) out.rich = cleanRichHtml(out.rich);
@@ -226,22 +227,38 @@ export function pickSignature(sigs, id) {
 }
 // {% signature %} puts in the default signature, {% signature "Name" %} a named one. Works in pasted HTML too.
 const SIG_TAG = /\{%\s*signature\s*(?:(['"])(.*?)\1)?\s*%\}/g;
+// The name in a tag may be written with character codes ("Pat &amp; Sam"), as rich text stores it.
+const sameName = (written, name) => decode(written).toLowerCase() === decode(name).toLowerCase();
+function outsideTags(html, fn) {
+  const src = String(html);
+  let out = ''; let last = 0;
+  for (let m; (m = nextTag(src, last));) { out += fn(src.slice(last, m.index)) + src.slice(m.index, m.end); last = m.end; }
+  return out + fn(src.slice(last));
+}
+// A renamed signature takes its {% signature "Name" %} tags with it.
+export function renameSignatureTags(html, from, to) {
+  if (typeof html !== 'string' || !html.includes('{%')) return html;
+  const name = to.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return outsideTags(html, (part) => part.replace(SIG_TAG, (m, _q, n) => (n && sameName(n, from) ? `{% signature "${name}" %}` : m)));
+}
+export const renameInBlocks = (blocks, from, to) => blocks.map((b) => {
+  const out = { ...b };
+  for (const k of ['text', 'rich', 'html', 'label']) if (out[k] != null) out[k] = renameSignatureTags(out[k], from, to);
+  return out;
+});
 // Tags are only filled in between HTML tags, never inside an attribute such as href="…", where signature HTML
 // could end the attribute early. With asText the signature goes in as plain text (for the text version of the email).
 function applySignatureTags(html, t, asText = false) {
   if (!String(html).includes('{%')) return html;
   const fill = (part) => part.replace(SIG_TAG, (_, _q, name) => {
     const list = Array.isArray(t.signatures) ? t.signatures : [];
-    const sig = name ? list.find((s) => String(s.name).toLowerCase() === name.toLowerCase()) : pickSignature(list, 0);
+    const sig = name ? list.find((s) => sameName(name, s.name)) : pickSignature(list, 0);
     if (!sig) return '';
     return asText ? stripHtml(cleanRichHtml(sig.html)) : cleanRichHtml(sig.html, { link: t.link, paragraph: '0' });
   });
   if (asText) return fill(String(html));
   // Walk the tags with the same quote-aware scanner the cleaner uses, so a ">" inside an attribute is not a tag end.
-  const src = String(html);
-  let out = ''; let last = 0;
-  for (let m; (m = nextTag(src, last));) { out += fill(src.slice(last, m.index)) + src.slice(m.index, m.end); last = m.end; }
-  return out + fill(src.slice(last));
+  return outsideTags(html, fill);
 }
 
 // Last line of defence for every link and image address in the finished email: a merged-in value must never

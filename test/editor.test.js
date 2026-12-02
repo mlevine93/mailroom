@@ -372,3 +372,106 @@ test('review fixes 3: padded character codes, duplicate names on import, malform
     assert.equal((await call('PATCH', `/api/admin/b/${t.brandId}/flows/${flow}`, { steps: [null, { type: 'split', yes: 'x', no: null }] })).status, 200);
   } finally { t.inst.server.close(); }
 });
+
+// Second review of the editor (after 5acdb12).
+test('review 2: quoted merge-tag fallbacks inside links', () => {
+  const brand = brandRow();
+  const link = cleanBlocks([{ type: 'text', rich: '<p><a href="{{ props.page|default:&quot;https://example.org/offer?a=1&amp;b=2&quot; }}">x</a></p>' }]);
+  const missing = buildEmail(brand, { subject: 'S', blocks: link }, ctxFor(brand));
+  assert.match(missing.html, /href="https:\/\/example\.org\/offer\?a=1&amp;b=2"/);
+  assert.match(missing.text, /x \(https:\/\/example\.org\/offer\?a=1&b=2\)/);
+  const filled = buildEmail(brand, { subject: 'S', blocks: link }, contextFor(brand, { email: 'a@b.co', props: '{"page":"https://p.test/?q=\\"1"}' }, {}));
+  assert.match(filled.html, /href="https:\/\/p\.test\/\?q=&quot;1"/, 'values are still escaped');
+  const typed = buildEmail(brand, { subject: 'S', blocks: cleanBlocks([{ type: 'text', rich: '<a href="{{ props.page|default:"https://example.org/raw" }}">x</a>' }]) }, ctxFor(brand));
+  assert.match(typed.html, /href="https:\/\/example\.org\/raw"/, 'raw quotes typed in the HTML view work too');
+  const button = buildEmail(brand, { subject: 'S', blocks: [{ type: 'button', label: 'Go', url: '{{ props.page|default:"https://example.org/b" }}' }] }, ctxFor(brand));
+  assert.match(button.html, /href="https:\/\/example\.org\/b"/, 'buttons had the same problem');
+  const evil = buildEmail(brand, { subject: 'S', blocks: cleanBlocks([{ type: 'text', rich: '<a href="{{ props.page|default:&quot;javascript:alert(1)&quot; }}">x</a>' }]) }, ctxFor(brand));
+  assert.ok(!/javascript:/i.test(evil.html));
+});
+
+test('review 2: an address without a site is refused, never turned into a made-up host', () => {
+  for (const bad of ['/offers/spring', 'offers/spring', './x', '../x', '?a=1']) assert.equal(safeHref(bad), '', bad);
+  assert.equal(safeHref('acme.test/spring'), 'https://acme.test/spring');
+  assert.equal(safeHref('//cdn.acme.test/x'), 'https://cdn.acme.test/x');
+  assert.equal(safeHref('localhost:3000'), '', 'unknown schemes stay refused');
+});
+
+test('review 2: signature rename follows the tags; long names survive export and import', async () => {
+  const t = setup();
+  const addr = await new Promise((res) => t.inst.server.listen(0, '127.0.0.1', () => res(t.inst.server.address())));
+  const base = `http://127.0.0.1:${addr.port}`;
+  let cookie = ''; let csrf = '';
+  const call = async (method, path, body) => {
+    const r = await fetch(base + path, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie, 'X-CSRF': csrf } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const json = await r.json().catch(() => null);
+    if (json?.csrf) csrf = json.csrf;
+    return { status: r.status, json };
+  };
+  try {
+    await call('POST', '/api/setup', { email: 'own@x.co', password: 'owner password 1', setup_token: 'code' });
+    const B = `/api/admin/b/${t.brandId}`;
+    const id = (await call('POST', `${B}/signatures`, { name: 'Old Name', html: '<p>SIGNED</p>' })).json.id;
+    await call('POST', `${B}/signatures`, { name: 'Old Name 2', html: '<p>OTHER</p>' });
+    const html = `<p>a</p>{% signature "old name" %}{% signature 'Old Name' %}{% signature "Old Name 2" %}<p title="{% signature 'Old Name' %}">b</p>`;
+    const tpl = (await call('POST', `${B}/templates`, { name: 'T', mode: 'html', html, blocks: [{ type: 'text', rich: '<p>{% signature "Old Name" %}</p>' }, { type: 'html', html }, { type: 'text', text: '{% signature "Old Name" %}' }] })).json.id;
+    const camp = (await call('POST', `${B}/campaigns`, { name: 'C', template_id: tpl })).json.id;
+    const flow = t.app.db.insert(`INSERT INTO flows(brand_id, name, created_at, updated_at) VALUES(?, 'F', 1, 1)`, t.brandId);
+    await call('PATCH', `${B}/flows/${flow}`, { steps: [{ type: 'split', rules: {}, yes: [{ type: 'email', subject: 'S', mode: 'html', html }], no: [] }] });
+    const other = t.app.db.insert(`INSERT INTO brands(slug, name, public_key, created_at) VALUES('z','Z','pkz',1)`);
+    t.app.db.run(`INSERT INTO templates(brand_id, name, html, created_at, updated_at) VALUES(?, 'Z', ?, 1, 1)`, other, html);
+
+    const name = `Pat & Sam's <new> $& ${'n'.repeat(80)}`.slice(0, 80);
+    assert.equal((await call('PATCH', `${B}/signatures/${id}`, { name })).status, 200);
+    const count = async (content) => {
+      const r = (await call('POST', `${B}/render`, { content })).json;
+      return [(r.html.match(/SIGNED/g) || []).length, (r.html.match(/OTHER/g) || []).length, (r.text.match(/SIGNED/g) || []).length];
+    };
+    const saved = (await call('GET', `${B}/templates`)).json.templates.find((x) => x.id === tpl);
+    assert.deepEqual(await count(saved), [2, 1, 2], 'pasted HTML');
+    assert.match(saved.html, /title="\{% signature 'Old Name' %\}"/, 'attributes are never rewritten');
+    assert.deepEqual(await count({ ...saved, mode: 'blocks' }), [4, 1, 4], 'rich text, custom HTML and older text blocks');
+    assert.deepEqual(await count((await call('GET', `${B}/campaigns/${camp}`)).json.campaign), [2, 1, 2]);
+    const steps = (await call('GET', `${B}/flows/${flow}`)).json.flow.steps;
+    assert.deepEqual(await count(steps[0].yes[0]), [2, 1, 2]);
+    assert.equal(t.app.db.get('SELECT html FROM templates WHERE brand_id = ?', other).html, html, 'another brand is left alone');
+
+    const file = JSON.parse(JSON.stringify(exportBrand(t.app, t.brandId)));
+    file.signatures.push({ id: 999, name: name.toUpperCase(), html: '<p>dup</p>' });
+    const r = importBrand(t.app, file);
+    const names = t.app.db.all('SELECT name FROM signatures WHERE brand_id = ? ORDER BY id', r.id).map((s) => s.name);
+    assert.ok(names.includes(name), 'all 80 characters survive');
+    assert.equal(new Set(names.map((n) => n.toLowerCase())).size, 3);
+    assert.ok(names.every((n) => n.length <= 80), 'a clashing name still fits');
+  } finally { t.inst.server.close(); }
+});
+
+test('review 2: a theme value of the wrong type falls back instead of failing the send', () => {
+  for (const font of [['Georgia'], { a: 1 }, 5, null]) {
+    const theme = themeOf({ theme: { font, heading_font: font, primary: ['#123456'] } });
+    assert.equal(theme.font, 'Helvetica, Arial, sans-serif');
+    assert.equal(typeof theme.primary, 'string');
+    assert.match(buildEmail(brandRow({ font, heading_font: font }), { subject: 'S', blocks: [{ type: 'heading', text: 'x' }] }, ctxFor(brandRow())).html, /font-family:Helvetica/);
+  }
+});
+
+test('review 2: the editor and the server agree on the block limit', async () => {
+  const { MAX_BLOCKS } = await import('../web/richtext.js');
+  assert.equal(cleanBlocks(Array(MAX_BLOCKS + 1).fill({ type: 'divider' })).length, MAX_BLOCKS);
+});
+
+test('review 2 follow-up: coded names and quotes, partial raw fallbacks, explicit hosts, button labels', async () => {
+  const { cleanSigName } = await import('../web/richtext.js');
+  const { renameInBlocks } = await import('../server/render.js');
+  assert.equal(cleanSigName('A &amp;amp; "B"'), 'A & B');
+  assert.deepEqual(renameInBlocks([{ type: 'button', label: '{% signature "Old" %}' }], 'old', 'A & B'), [{ type: 'button', label: '{% signature "A &amp; B" %}' }]);
+  const brand = brandRow();
+  const href = (rich) => buildEmail(brand, { subject: 'S', blocks: cleanBlocks([{ type: 'text', rich }]) }, ctxFor(brand)).html.match(/<a href="([^"]*)" style="color:#1f6feb/)[1];
+  assert.equal(href('<a href="{{ p|default:&#34;https://example.org&#34; }}">x</a>'), 'https://example.org');
+  assert.equal(href('<a href="https://example.org/{{ p|default:"home" }}?u={{ q|default:"1" }}">x</a>'), 'https://example.org/home?u=1');
+  assert.equal(safeHref('//[2001:db8::1]/news'), 'https://[2001:db8::1]/news');
+  assert.equal(safeHref('///offers'), '');
+  const t0 = Date.now(); cleanRichHtml('="{{ a '.repeat(25000)); cleanRichHtml('="{{a}}'.repeat(25000));
+  assert.ok(Date.now() - t0 < 1000);
+});

@@ -6,8 +6,8 @@ import { upsertProfile, addToList, trackEvent, unsubscribe, getProfile, normEmai
 import { cleanRules, matchProfiles } from './rules.js';
 import { cleanSteps, cleanTrigger, flowStats, walkSteps, cleanReplyTo } from './flows.js';
 import { cleanAudience, audienceProfiles, campaignStats } from './campaigns.js';
-import { buildEmail, contextFor, themeOf, cleanBlocks, DEFAULT_THEME } from './render.js';
-import { cleanRichHtml } from '../web/richtext.js';
+import { buildEmail, contextFor, themeOf, cleanBlocks, renameSignatureTags, renameInBlocks, DEFAULT_THEME } from './render.js';
+import { cleanRichHtml, cleanSigName } from '../web/richtext.js';
 import { PROVIDERS, sendTest, withSignatures } from './sender.js';
 import { previewImport, importPeople, importSuppressions, toCsv } from './csv.js';
 import { checkDomain } from './dns-check.js';
@@ -393,7 +393,7 @@ export function adminRoutes(r, app) {
   const sigOut = (s) => ({ id: s.id, name: s.name, html: s.html, is_default: !!s.is_default, updated_at: s.updated_at });
   let brandIdOf = 0;
   const sigBody = (body, old = {}) => {
-    const name = str(body.name ?? old.name, 80).replace(/"/g, '').trim();
+    const name = cleanSigName(body.name ?? old.name);
     if (!name) fail(400, 'Name the signature.');
     const html = cleanRichHtml(str(body.html ?? old.html ?? '', 50000));
     // Names pick a signature in {% signature "Name" %}, so two must never share one.
@@ -419,6 +419,22 @@ export function adminRoutes(r, app) {
     const s = sigBody(body, old);
     db.tx(() => {
       db.run('UPDATE signatures SET name = ?, html = ?, updated_at = ? WHERE id = ?', s.name, s.html, app.now(), old.id);
+      if (s.name !== old.name) {
+        // Emails that name this signature in a tag keep working after the rename.
+        for (const table of ['templates', 'campaigns']) {
+          for (const e of db.all(`SELECT id, blocks, html FROM ${table} WHERE brand_id = ?`, brand.id)) {
+            const blocks = JSON.stringify(renameInBlocks(parse(e.blocks, []), old.name, s.name));
+            const html = renameSignatureTags(e.html, old.name, s.name);
+            if (blocks !== e.blocks || html !== e.html) db.run(`UPDATE ${table} SET blocks = ?, html = ? WHERE id = ?`, blocks, html, e.id);
+          }
+        }
+        for (const f of db.all('SELECT id, steps FROM flows WHERE brand_id = ?', brand.id)) {
+          const steps = parse(f.steps, []);
+          walkSteps(steps, (x) => { if (x.type === 'email') { x.blocks = renameInBlocks(x.blocks || [], old.name, s.name); x.html = renameSignatureTags(x.html, old.name, s.name); } });
+          const next = JSON.stringify(steps);
+          if (next !== f.steps) db.run('UPDATE flows SET steps = ? WHERE id = ?', next, f.id);
+        }
+      }
       if (body.is_default === true) makeDefault(brand.id, old.id);
     });
     return { ok: true };

@@ -12,6 +12,7 @@ export const FONTS = [
   ['Tahoma, Verdana, sans-serif', 'Tahoma'],
   ['"Courier New", Courier, monospace', 'Courier New'],
 ];
+export const MAX_BLOCKS = 80; // per email; the server keeps no more than this
 export const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48];
 
 const TAGS = {
@@ -27,14 +28,23 @@ const PROPS = new Set(['font-family', 'font-size', 'font-weight', 'font-style', 
 const FONT_SIZE = { 1: '8pt', 2: '10pt', 3: '12pt', 4: '14pt', 5: '18pt', 6: '24pt', 7: '36pt' };
 
 const escAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const decode = (s) => String(s).replace(/&quot;/g, '"').replace(/&#0*39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+export const decode = (s) => String(s).replace(/&quot;|&#0*34;|&#x0*22;/gi, '"').replace(/&#0*39;|&#x0*27;|&apos;/gi, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+
+// Signature names are kept as plain characters, never as codes, so "A & B" and "A &amp; B" cannot both exist.
+export function cleanSigName(v) {
+  let s = String(v ?? '').slice(0, 400);
+  for (let i = 0; i < 5 && decode(s) !== s; i++) s = decode(s);
+  return s.replace(/["\r\n]/g, '').trim().slice(0, 80).trim();
+}
 
 export function safeHref(u) {
   const s = decode(u).trim();
   if (!s) return '';
   if (/^(https?:\/\/|mailto:|tel:|#|\{\{|\{%)/i.test(s)) return s;
   if (/^[a-z][\w+.-]*:/i.test(s)) return ''; // javascript:, data:, vbscript: and anything else unknown
-  return 'https://' + s.replace(/^\/+/, '');
+  // "//site.com/x" and "site.com/x" are addresses; "/offers" has no site in an email, so it is refused rather than guessed.
+  if (/^\/\/[^\s/?#]/.test(s)) return 'https:' + s;
+  return /^[^\s/?#.]+\.[^\s/?#]+/.test(s) ? 'https://' + s : '';
 }
 
 function cleanStyle(raw) {
@@ -93,7 +103,9 @@ export function cleanRichHtml(input, opts = {}) {
   const src = String(input ?? '').slice(0, 200000)
     .replace(/<!--[\s\S]*?(-->|$)/g, '')
     .replace(/<!\[CDATA\[[\s\S]*?(\]\]>|$)/g, '')
-    .replace(/<\?[\s\S]*?(\?>|$)/g, '');
+    .replace(/<\?[\s\S]*?(\?>|$)/g, '')
+    // href="{{ page|default:"https://…" }}" typed by hand: protect the inner quotes so they do not end the attribute.
+    .replace(/="([^"<>{}]*(?:\{\{[^{}<>]*\}\}[^"<>{}]*)+)"/g, (_, v) => `="${v.replace(/"/g, '&quot;')}"`);
   let out = '';
   const stack = [];
   let dropping = null; // name of the tag whose content we are skipping

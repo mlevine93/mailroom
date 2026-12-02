@@ -5,7 +5,7 @@ import { rand } from './crypto.js';
 import { cleanRules } from './rules.js';
 import { cleanSteps, cleanTrigger, walkSteps } from './flows.js';
 import { themeOf, cleanBlocks } from './render.js';
-import { cleanRichHtml } from '../web/richtext.js';
+import { cleanRichHtml, cleanSigName } from '../web/richtext.js';
 
 const FORMAT = 'mailroom-brand';
 const LIMITS = { lists: 200, segments: 200, templates: 500, flows: 200, forms: 100, signatures: 50 };
@@ -126,9 +126,9 @@ export function importBrand(app, data) {
       const def = !!s.is_default && firstDefault;
       if (def) firstDefault = false;
       // Names must stay unique (case aside), because {% signature "Name" %} picks by name.
-      const base = str(s.name, 76).replace(/"/g, '').trim() || 'Signature';
+      const base = cleanSigName(s.name) || 'Signature';
       let name = base;
-      for (let n = 2; db.get('SELECT 1 AS x FROM signatures WHERE brand_id = ? AND lower(name) = lower(?)', id, name); n++) name = `${base} (${n})`;
+      for (let n = 2; db.get('SELECT 1 AS x FROM signatures WHERE brand_id = ? AND lower(name) = lower(?)', id, name); n++) { const end = ` (${n})`; name = base.slice(0, 80 - end.length) + end; }
       const sid = db.insert('INSERT INTO signatures(brand_id, name, html, is_default, created_at, updated_at) VALUES(?,?,?,?,?,?)', id, name, cleanRichHtml(str(s.html, 50000)), def ? 1 : 0, now, now);
       if (Number(s.id)) sigMap.set(Number(s.id), sid);
     }
