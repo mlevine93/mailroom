@@ -165,7 +165,7 @@ function blockHtml(b, t) {
       return sig ? `<div style="text-align:${align(b.align)};margin:0 0 16px;">${cleanRichHtml(sig.html, { link: t.link, paragraph: '0' })}</div>` : '';
     }
     case 'button':
-      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${align(b.align || 'center')}" style="margin:8px ${b.align === 'left' ? '0' : 'auto'} 22px;"><tr><td style="background:${hex(b.color, t.primary)};border-radius:${Math.min(t.radius, 24)}px;"><a href="${esc(safeUrl(b.url))}" style="display:inline-block;padding:13px 26px;font-family:${t.font};font-size:16px;font-weight:bold;color:${hex(b.text_color, t.button_text)};text-decoration:none;">${esc(b.label || 'Open')}</a></td></tr></table>`;
+      return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="${align(b.align || 'center')}" style="margin:8px ${b.align === 'left' ? '0' : 'auto'} 22px;"><tr><td style="background:${hex(b.color, t.primary)};border-radius:${Math.min(t.radius, 24)}px;"><a href="${esc(safeUrl(b.url))}" style="display:inline-block;padding:13px 26px;font-family:${t.font};font-size:16px;font-weight:bold;color:${hex(b.text_color, t.button_text)};text-decoration:none;">${esc(applySignatureTags(b.label || 'Open', t, true))}</a></td></tr></table>`;
     case 'image': {
       if (!b.src) return '';
       const w = Math.max(40, Math.min(536, Number(b.width) || 536));
@@ -227,8 +227,8 @@ export function pickSignature(sigs, id) {
 }
 // {% signature %} puts in the default signature, {% signature "Name" %} a named one. Works in pasted HTML too.
 const SIG_TAG = /\{%\s*signature\s*(?:(['"])(.*?)\1)?\s*%\}/g;
-// The name in a tag may be written with character codes ("Pat &amp; Sam"), as rich text stores it.
-const sameName = (written, name) => decode(written).toLowerCase() === decode(name).toLowerCase();
+// The name in a tag may be written with character codes ("Pat &amp; Sam"), as rich text stores it. Stored names never hold codes.
+const findSignature = (list, written) => list.find((s) => String(s.name).toLowerCase() === decode(written).toLowerCase());
 function outsideTags(html, fn) {
   const src = String(html);
   let out = ''; let last = 0;
@@ -236,25 +236,27 @@ function outsideTags(html, fn) {
   return out + fn(src.slice(last));
 }
 // A renamed signature takes its {% signature "Name" %} tags with it.
-export function renameSignatureTags(html, from, to) {
+// sigs: the brand's signatures as they were before the rename.
+export function renameSignatureTags(html, sigs, id, to) {
   if (typeof html !== 'string' || !html.includes('{%')) return html;
   const name = to.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return outsideTags(html, (part) => part.replace(SIG_TAG, (m, _q, n) => (n && sameName(n, from) ? `{% signature "${name}" %}` : m)));
+  return outsideTags(html, (part) => part.replace(SIG_TAG, (m, _q, n) => (n && findSignature(sigs, n)?.id === id ? `{% signature "${name}" %}` : m)));
 }
-export const renameInBlocks = (blocks, from, to) => blocks.map((b) => {
+export const renameInBlocks = (blocks, sigs, id, to) => blocks.map((b) => {
   const out = { ...b };
-  for (const k of ['text', 'rich', 'html', 'label']) if (out[k] != null) out[k] = renameSignatureTags(out[k], from, to);
+  for (const k of ['text', 'rich', 'html', 'label']) if (out[k] != null) out[k] = renameSignatureTags(out[k], sigs, id, to);
   return out;
 });
 // Tags are only filled in between HTML tags, never inside an attribute such as href="…", where signature HTML
 // could end the attribute early. With asText the signature goes in as plain text (for the text version of the email).
-function applySignatureTags(html, t, asText = false) {
+// A signature may name another one; three levels deep is plenty, and stops one that names itself.
+function applySignatureTags(html, t, asText = false, depth = 0) {
   if (!String(html).includes('{%')) return html;
   const fill = (part) => part.replace(SIG_TAG, (_, _q, name) => {
     const list = Array.isArray(t.signatures) ? t.signatures : [];
-    const sig = name ? list.find((s) => sameName(name, s.name)) : pickSignature(list, 0);
-    if (!sig) return '';
-    return asText ? stripHtml(cleanRichHtml(sig.html)) : cleanRichHtml(sig.html, { link: t.link, paragraph: '0' });
+    const sig = name ? findSignature(list, name) : pickSignature(list, 0);
+    if (!sig || depth >= 3) return '';
+    return applySignatureTags(asText ? stripHtml(cleanRichHtml(sig.html)) : cleanRichHtml(sig.html, { link: t.link, paragraph: '0' }), t, asText, depth + 1);
   });
   if (asText) return fill(String(html));
   // Walk the tags with the same quote-aware scanner the cleaner uses, so a ">" inside an attribute is not a tag end.
@@ -262,7 +264,7 @@ function applySignatureTags(html, t, asText = false) {
 }
 
 // Last line of defence for every link and image address in the finished email: a merged-in value must never
-// make a script link, even when it hides the scheme behind spaces, control characters or character codes.
+// make a script or file link, even when it hides the scheme behind spaces, control characters or character codes.
 function neuterLinks(html) {
   const bad = (v, attr) => {
     // Browsers read every digit, leading zeros included; anything out of range becomes a harmless space here.
@@ -270,12 +272,14 @@ function neuterLinks(html) {
     const s = String(v).replace(/&#x0*([0-9a-f]+);?/gi, (_, n) => code(n, 16))
       .replace(/&#0*(\d+);?/g, (_, n) => code(n, 10)).replace(/&colon;/gi, ':').replace(/&[a-z]+;?/gi, '')
       .replace(/[\u0000-\u0020\u007f-\u00a0\u200b-\u200d\u2028\u2029\ufeff]/g, '').toLowerCase();
-    // data: images in pasted HTML are left alone; a data: link is not.
-    return /^(javascript|vbscript|livescript):/.test(s) || (/^data:/.test(s) && /href/i.test(attr));
+    const scheme = /^([a-z][a-z0-9+.-]*):/.exec(s)?.[1];
+    if (!scheme) return false;
+    // Only addresses an inbox should open. Inline images (data:, cid:) in pasted HTML are left alone.
+    return !(/href/i.test(attr) ? ['https', 'http', 'mailto', 'tel', 'sms'] : ['https', 'http', 'data', 'cid']).includes(scheme);
   };
   return html
-    .replace(/(\s(href|src)\s*=\s*)(["'])([\s\S]*?)\3/gi, (m, a, attr, q, v) => (bad(v, attr) ? `${a}${q}#${q}` : m))
-    .replace(/(\s(href|src)\s*=\s*)([^\s"'>]+)/gi, (m, a, attr, v) => (bad(v, attr) ? `${a}"#"` : m));
+    .replace(/([\s/"'](href|src)\s*=\s*)(["'])([\s\S]*?)\3/gi, (m, a, attr, q, v) => (bad(v, attr) ? `${a}${q}#${q}` : m))
+    .replace(/([\s/"'](href|src)\s*=\s*)([^\s"'>]+)/gi, (m, a, attr, v) => (bad(v, attr) ? `${a}"#"` : m));
 }
 
 function footerHtml(brand, t, marketing) {

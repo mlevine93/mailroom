@@ -121,6 +121,7 @@ export function importBrand(app, data) {
       db.run('INSERT INTO segments(brand_id, name, rules, created_at) VALUES(?,?,?,?)', id, str(s.name, 120) || 'Segment', JSON.stringify(mapRules(s.rules, map)), now);
     }
     const sigMap = new Map();
+    const taken = new Set();
     let firstDefault = true;
     for (const s of (data.signatures || [])) {
       const def = !!s.is_default && firstDefault;
@@ -128,7 +129,8 @@ export function importBrand(app, data) {
       // Names must stay unique (case aside), because {% signature "Name" %} picks by name.
       const base = cleanSigName(s.name) || 'Signature';
       let name = base;
-      for (let n = 2; db.get('SELECT 1 AS x FROM signatures WHERE brand_id = ? AND lower(name) = lower(?)', id, name); n++) { const end = ` (${n})`; name = base.slice(0, 80 - end.length) + end; }
+      for (let n = 2; taken.has(name.toLowerCase()); n++) { const end = ` (${n})`; name = base.slice(0, 80 - end.length) + end; }
+      taken.add(name.toLowerCase());
       const sid = db.insert('INSERT INTO signatures(brand_id, name, html, is_default, created_at, updated_at) VALUES(?,?,?,?,?,?)', id, name, cleanRichHtml(str(s.html, 50000)), def ? 1 : 0, now, now);
       if (Number(s.id)) sigMap.set(Number(s.id), sid);
     }

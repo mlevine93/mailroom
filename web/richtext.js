@@ -105,7 +105,8 @@ export function cleanRichHtml(input, opts = {}) {
     .replace(/<!\[CDATA\[[\s\S]*?(\]\]>|$)/g, '')
     .replace(/<\?[\s\S]*?(\?>|$)/g, '')
     // href="{{ page|default:"https://…" }}" typed by hand: protect the inner quotes so they do not end the attribute.
-    .replace(/="([^"<>{}]*(?:\{\{[^{}<>]*\}\}[^"<>{}]*)+)"/g, (_, v) => `="${v.replace(/"/g, '&quot;')}"`);
+    .replace(/=(\s*)"([^"<>{}]*(?:\{\{[^{}<>]*\}\}[^"<>{}]*)+)"/g, (_, sp, v) => `=${sp}"${v.replace(/"/g, '&quot;')}"`)
+    .replace(/=(\s*)'([^'<>{}]*(?:\{\{[^{}<>]*\}\}[^'<>{}]*)+)'/g, (_, sp, v) => `=${sp}'${v.replace(/'/g, '&#39;')}'`);
   let out = '';
   const stack = [];
   let dropping = null; // name of the tag whose content we are skipping

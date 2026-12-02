@@ -417,20 +417,25 @@ export function adminRoutes(r, app) {
     const old = own('signatures', params.id, brand.id);
     brandIdOf = brand.id;
     const s = sigBody(body, old);
+    const before = db.all('SELECT id, name FROM signatures WHERE brand_id = ?', brand.id);
     db.tx(() => {
       db.run('UPDATE signatures SET name = ?, html = ?, updated_at = ? WHERE id = ?', s.name, s.html, app.now(), old.id);
       if (s.name !== old.name) {
         // Emails that name this signature in a tag keep working after the rename.
         for (const table of ['templates', 'campaigns']) {
           for (const e of db.all(`SELECT id, blocks, html FROM ${table} WHERE brand_id = ?`, brand.id)) {
-            const blocks = JSON.stringify(renameInBlocks(parse(e.blocks, []), old.name, s.name));
-            const html = renameSignatureTags(e.html, old.name, s.name);
+            const blocks = JSON.stringify(renameInBlocks(parse(e.blocks, []), before, old.id, s.name));
+            const html = renameSignatureTags(e.html, before, old.id, s.name);
             if (blocks !== e.blocks || html !== e.html) db.run(`UPDATE ${table} SET blocks = ?, html = ? WHERE id = ?`, blocks, html, e.id);
           }
         }
+        for (const o of db.all('SELECT id, html FROM signatures WHERE brand_id = ?', brand.id)) {
+          const html = renameSignatureTags(o.html, before, old.id, s.name);
+          if (html !== o.html) db.run('UPDATE signatures SET html = ? WHERE id = ?', html, o.id);
+        }
         for (const f of db.all('SELECT id, steps FROM flows WHERE brand_id = ?', brand.id)) {
           const steps = parse(f.steps, []);
-          walkSteps(steps, (x) => { if (x.type === 'email') { x.blocks = renameInBlocks(x.blocks || [], old.name, s.name); x.html = renameSignatureTags(x.html, old.name, s.name); } });
+          walkSteps(steps, (x) => { if (x.type === 'email') { x.blocks = renameInBlocks(x.blocks || [], before, old.id, s.name); x.html = renameSignatureTags(x.html, before, old.id, s.name); } });
           const next = JSON.stringify(steps);
           if (next !== f.steps) db.run('UPDATE flows SET steps = ? WHERE id = ?', next, f.id);
         }

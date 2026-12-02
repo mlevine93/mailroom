@@ -465,7 +465,7 @@ test('review 2 follow-up: coded names and quotes, partial raw fallbacks, explici
   const { cleanSigName } = await import('../web/richtext.js');
   const { renameInBlocks } = await import('../server/render.js');
   assert.equal(cleanSigName('A &amp;amp; "B"'), 'A & B');
-  assert.deepEqual(renameInBlocks([{ type: 'button', label: '{% signature "Old" %}' }], 'old', 'A & B'), [{ type: 'button', label: '{% signature "A &amp; B" %}' }]);
+  assert.deepEqual(renameInBlocks([{ type: 'button', label: '{% signature "old" %}' }], [{ id: 1, name: 'Old' }], 1, 'A & B'), [{ type: 'button', label: '{% signature "A &amp; B" %}' }]);
   const brand = brandRow();
   const href = (rich) => buildEmail(brand, { subject: 'S', blocks: cleanBlocks([{ type: 'text', rich }]) }, ctxFor(brand)).html.match(/<a href="([^"]*)" style="color:#1f6feb/)[1];
   assert.equal(href('<a href="{{ p|default:&#34;https://example.org&#34; }}">x</a>'), 'https://example.org');
@@ -474,4 +474,69 @@ test('review 2 follow-up: coded names and quotes, partial raw fallbacks, explici
   assert.equal(safeHref('///offers'), '');
   const t0 = Date.now(); cleanRichHtml('="{{ a '.repeat(25000)); cleanRichHtml('="{{a}}'.repeat(25000));
   assert.ok(Date.now() - t0 < 1000);
+});
+
+// Third review (after d971685).
+test('review 3: only web, mail and phone links leave the building; spaced and single-quoted fallbacks; signatures in button labels', () => {
+  const brand = brandRow({}, { signatures: [{ id: 1, name: 'New', html: '<p>Pat <a href="https://x.test">x</a></p>', is_default: true }] });
+  const render = (blocks) => buildEmail(brand, { subject: 'S', blocks: cleanBlocks(blocks) }, ctxFor(brand));
+  for (const u of ['file:///etc/passwd', 'ftp://x.test', 'blob:x', 'about:blank']) {
+    assert.ok(!render([{ type: 'text', rich: `<a href="{{ p|default:'${u}' }}">x</a>` }]).html.includes(u), u);
+    assert.match(buildEmail(brand, { subject: 'S', mode: 'html', html: `<a href="${u}">x</a>` }, ctxFor(brand)).html, /<a href="#">x/);
+  }
+  const ok = ['https://x.test/a:b', 'http://x.test', 'mailto:a@b.co', 'tel:+1', 'sms:+1', '#top', '/rel', '?x=a:b'];
+  const kept = buildEmail(brand, { subject: 'S', mode: 'html', html: ok.map((u) => `<a href="${u}">x</a>`).join('') + '<img src="cid:logo"><img src="file:///x">' }, ctxFor(brand)).html;
+  for (const u of ok) assert.ok(kept.includes(`href="${u}"`), u);
+  assert.match(kept, /src="cid:logo"/); assert.ok(!kept.includes('file:'));
+  for (const rich of ['<a href = "https://example.org/{{ p|default:"home" }}">x</a>', "<a href='https://example.org/{{ p|default:'home' }}'>x</a>"]) {
+    assert.match(render([{ type: 'text', rich }]).html, /href="https:\/\/example\.org\/home"/, rich);
+  }
+  const b = render([{ type: 'button', label: '{% signature "New" %}', url: 'https://x.test' }]);
+  assert.match(b.html, />Pat x \(https:\/\/x\.test\)<\/a>/);
+  assert.match(b.text, /Pat x/);
+});
+
+test('review 3: signature names that only differ by character codes, nested references, accented names on import', async () => {
+  const t = setup();
+  const addr = await new Promise((res) => t.inst.server.listen(0, '127.0.0.1', () => res(t.inst.server.address())));
+  let cookie = ''; let csrf = '';
+  const call = async (method, path, body) => {
+    const r = await fetch(`http://127.0.0.1:${addr.port}${path}`, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie, 'X-CSRF': csrf } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    const json = await r.json().catch(() => null);
+    if (json?.csrf) csrf = json.csrf;
+    return { status: r.status, json };
+  };
+  try {
+    await call('POST', '/api/setup', { email: 'own@x.co', password: 'owner password 1', setup_token: 'code' });
+    const B = `/api/admin/b/${t.brandId}`;
+    const a = (await call('POST', `${B}/signatures`, { name: 'Old', html: '<p>INNER</p>' })).json.id;
+    const outer = (await call('POST', `${B}/signatures`, { name: 'Outer', html: '<p>{% signature "Old" %}</p>' })).json.id;
+    await call('PATCH', `${B}/signatures/${a}`, { name: 'New' });
+    assert.match((await call('POST', `${B}/render`, { content: { subject: 'S', blocks: [{ type: 'signature', signature_id: outer }] } })).json.html, /INNER/);
+    const file = JSON.parse(JSON.stringify(exportBrand(t.app, t.brandId)));
+    file.signatures = [{ id: 1, name: 'Équipe', html: '<p>a</p>' }, { id: 2, name: 'équipe', html: '<p>b</p>' }];
+    const r = importBrand(t.app, file);
+    assert.deepEqual(t.app.db.all('SELECT name FROM signatures WHERE brand_id = ? ORDER BY id', r.id).map((s) => s.name), ['Équipe', 'équipe (2)']);
+  } finally { t.inst.server.close(); }
+});
+
+test('review 3 follow-up: stored coded names are made plain at start, nested signatures everywhere, slash before href', async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mailroom-test-'));
+  const file = path.join(dir, 'm.db');
+  let db = openDb(file);
+  const brand = db.insert(`INSERT INTO brands(slug, name, public_key, created_at) VALUES('a','A','pk',1)`);
+  for (const n of ['A & B', 'A &amp; B', 'Pat &lt;CEO&gt;', 'Plain']) db.run(`INSERT INTO signatures(brand_id, name, created_at, updated_at) VALUES(?,?,1,1)`, brand, n);
+  db.close(); db = openDb(file);
+  assert.deepEqual(db.all('SELECT name FROM signatures ORDER BY id').map((s) => s.name), ['A & B', 'A & B (2)', 'Pat <CEO>', 'Plain']);
+  db.close(); fs.rmSync(dir, { recursive: true, force: true });
+
+  const signatures = [{ id: 1, name: 'Outer', html: '<p>OUT {% signature "Inner & co" %}</p>', is_default: true }, { id: 2, name: 'Inner & co', html: '<p>IN</p>' }, { id: 3, name: 'Loop', html: '<p>L{% signature "Loop" %}</p>' }];
+  const b = brandRow({}, { signatures });
+  const r = buildEmail(b, { subject: 'S', blocks: [{ type: 'text', rich: '<p>{% signature %}</p>' }, { type: 'button', label: '{% signature "Outer" %}', url: 'https://x.test' }, { type: 'signature' }, { type: 'text', text: '{% signature "Loop" %}' }] }, ctxFor(b));
+  assert.equal((r.html.match(/\bIN\b/g) || []).length, 3); assert.equal((r.text.match(/\bIN\b/g) || []).length, 3);
+  assert.ok(!/\{%/.test(r.html + r.text));
+  const h = buildEmail(b, { subject: 'S', mode: 'html', html: '<a/href="file:///x">a</a><a title="t"href=file:///y>b</a>' }, ctxFor(b)).html;
+  assert.ok(!h.includes('file:'), h);
 });
