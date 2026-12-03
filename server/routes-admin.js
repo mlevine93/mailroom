@@ -249,6 +249,8 @@ export function adminRoutes(r, app) {
       live_flows: db.get(`SELECT COUNT(*) AS n FROM flows WHERE brand_id = ? AND status = 'live'`, brand.id).n,
       active_runs: db.get(`SELECT COUNT(*) AS n FROM flow_runs WHERE brand_id = ? AND status = 'active'`, brand.id).n,
       campaigns: db.get('SELECT COUNT(*) AS n FROM campaigns WHERE brand_id = ?', brand.id).n,
+      // A campaign counts as written once it has been approved, as a practice run or for real. A blank draft does not.
+      approved_campaigns: db.get('SELECT COUNT(*) AS n FROM campaigns WHERE brand_id = ? AND approved_at IS NOT NULL', brand.id).n,
     };
     return {
       messages: m, people: p, unsubscribed: unsub, daily, recent, counts, today: Math.floor(now / DAY),

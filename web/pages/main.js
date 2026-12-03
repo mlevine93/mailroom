@@ -19,7 +19,7 @@ export async function homePage() {
   const m = d.messages;
   const out = (m.sent || 0) + (m.dry || 0);
   const was = Object.fromEntries(d.checklist.map((c) => [c.key, c.done]));
-  const steps = [['identity', was.identity], ['provider', was.provider], ['test', (tests.total || 0) > 0], ['people', was.people], ['write', d.counts.campaigns > 0], ['live', was.live]]
+  const steps = [['identity', was.identity], ['provider', was.provider], ['test', (tests.total || 0) > 0], ['people', was.people], ['write', d.counts.approved_campaigns > 0], ['live', was.live]]
     .map(([key, done]) => ({ key, done: !!done, title: STEP[key][0], why: STEP[key][1], to: STEP[key][2], cta: STEP[key][3] }));
   const todo = steps.filter((c) => !c.done);
   const doneCount = steps.length - todo.length;
