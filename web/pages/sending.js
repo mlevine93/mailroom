@@ -97,7 +97,7 @@ export async function campaignPage(id) {
   let saved = { name, audience: structuredClone(aud), ...content() };
   const now = () => ({ name, audience: aud, ...content() });
   setDirty(() => !same(saved, now()));
-  const save = async () => { await api('PATCH', B('/campaigns/' + id), now()); saved = structuredClone(now()); };
+  const save = async () => { const sent = structuredClone(now()); await api('PATCH', B('/campaigns/' + id), sent); saved = sent; };
   const leftOut = (n) => (n ? ` ${num(n)} more are in this audience but ${sms ? 'have not agreed to texts or have no mobile number' : 'are not subscribed'}, so they are left out.` : '');
   const countEl = h('div', { class: 'note' }, `${people(d.audience.eligible)} would get this.` + leftOut(d.audience.left_out));
   let t;
@@ -108,15 +108,21 @@ export async function campaignPage(id) {
   // Specific people: search by name or email and tick the ones to include.
   aud.people = aud.people || [];
   const chosen = new Map((await Promise.all(aud.people.map((pid) => api('GET', B('/profiles/' + pid)).then((r) => r.profile).catch(() => null)))).filter(Boolean).map((p) => [p.id, p]));
+  // Someone deleted since this draft was saved simply drops out; that alone is not an unsaved change.
   aud.people = [...chosen.keys()];
+  saved.audience.people = [...aud.people];
   const label = (p) => [p.first_name, p.last_name].filter(Boolean).join(' ') ? `${[p.first_name, p.last_name].filter(Boolean).join(' ')} (${p.email})` : p.email;
   const chips = h('div', { class: 'chips' });
   const results = h('div', { class: 'stack', style: { gap: '4px' } });
   const drawChips = () => fill(chips, ...[...chosen.values()].map((p) => h('span', { class: 'chip' }, label(p),
     h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove ${p.email}`, onclick: () => { chosen.delete(p.id); aud.people = [...chosen.keys()]; drawChips(); drawResults(lastRows); recount(); } }, '×'))));
   let lastRows = [];
-  const drawResults = (rows) => { lastRows = rows; fill(results, ...rows.map((p) => check(label(p) + (p.status === 'subscribed' ? '' : ` (${p.status}, will be left out)`), chosen.has(p.id),
-    (on) => { if (on) chosen.set(p.id, p); else chosen.delete(p.id); aud.people = [...chosen.keys()]; drawChips(); recount(); }))); };
+  const reachable = (p) => (sms ? (p.sms_status === 'subscribed' && !!p.phone ? '' : ' (has not agreed to texts, will be left out)') : (p.status === 'subscribed' ? '' : ` (${p.status}, will be left out)`));
+  const drawResults = (rows) => { lastRows = rows; fill(results, ...rows.map((p) => check(label(p) + reachable(p), chosen.has(p.id),
+    (on) => {
+      if (on && chosen.size >= 500) { toast('Up to 500 people can be picked one by one. For more, use a list or segment.'); drawResults(lastRows); return; }
+      if (on) chosen.set(p.id, p); else chosen.delete(p.id); aud.people = [...chosen.keys()]; drawChips(); recount();
+    }))); };
   let st;
   const search = input('', (q) => { clearTimeout(st); st = setTimeout(async () => {
     if (!q.trim()) return drawResults([]);
@@ -184,7 +190,8 @@ export async function campaignPage(id) {
       check('Every subscriber of this brand', aud.all, (on) => { aud.all = on; recount(); }),
       h('div', { class: 'grid cols-2' }, group('People on these lists', 'lists', lists), group('People in these segments', 'segments', segments)),
       h('div', { class: 'grid cols-2' }, picker, h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, 'People who joined recently'),
-        select([['0', 'No'], ['1', 'In the last day'], ['7', 'In the last 7 days'], ['30', 'In the last 30 days'], ['90', 'In the last 90 days']], String(aud.joined_days || 0),
+        select([['0', 'No'], ['1', 'In the last day'], ['7', 'In the last 7 days'], ['30', 'In the last 30 days'], ['90', 'In the last 90 days'],
+          ...([0, 1, 7, 30, 90].includes(aud.joined_days || 0) ? [] : [[String(aud.joined_days), `In the last ${aud.joined_days} days`]])], String(aud.joined_days || 0),
           (x) => { aud.joined_days = Number(x); recount(); }, { 'aria-label': 'People who joined recently' }))),
       h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Leave some people out'),
         h('div', { class: 'grid cols-2', style: { marginTop: '10px' } }, group('Not on these lists', 'exclude_lists', lists.map((l) => ({ id: l.id, name: l.name }))), group('Not in these segments', 'exclude_segments', segments))),
