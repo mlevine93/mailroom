@@ -39,6 +39,11 @@ export function audienceProfiles(app, brandId, audienceJson, channel = 'email') 
     const s = db.get('SELECT * FROM segments WHERE id = ? AND brand_id = ?', id, brandId);
     if (s) for (const p of matchProfiles(app, brandId, parse(s.rules, {}))) pick.delete(p.id);
   }
+  // People picked by name are never taken out by "leave some people out": picking them is the more specific choice.
+  for (let i = 0; i < a.people.length; i += 400) {
+    const chunk = a.people.slice(i, i + 400);
+    add(db.all(`SELECT * FROM profiles WHERE brand_id = ? AND id IN (${chunk.map(() => '?').join(',')})`, brandId, ...chunk));
+  }
   const suppressed = new Set(db.all('SELECT email FROM suppressions WHERE brand_id = ?', brandId).map((r) => r.email));
   const all = [...pick.values()];
   const phones = new Set();

@@ -207,3 +207,14 @@ details.allsteps[open] > summary { margin-bottom: 12px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; border-radius: 999px; background: var(--sunk); border: 1px solid var(--line-2); font-size: 14px; }
 .chip-x { border: 0; background: none; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 6px; border-radius: 999px; color: var(--ink-2); }
 .chip-x:hover, .chip-x:focus-visible { background: var(--line); color: var(--ink); }
+
+/* two-way choice at the top of "Who gets it" */
+.seg { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--surface); align-self: flex-start; flex-wrap: wrap; }
+.seg-opt { position: relative; }
+.seg-opt input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.seg-opt span { display: block; padding: 8px 16px; border-radius: 999px; font-weight: 650; color: var(--ink-2); }
+.seg-opt input:checked + span { background: var(--ink); color: #fff; }
+.seg-opt input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* the hidden attribute must win over layout classes such as .stack */
+[hidden] { display: none !important; }

@@ -132,6 +132,42 @@ export async function campaignPage(id) {
   const picker = h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, 'Specific people'), search, results, chips);
   drawChips();
 
+  // Two ways to choose: groups of people, or only the people picked by name. Picking "only" clears everything else,
+  // so what is ticked is exactly who gets it.
+  const groupsOn = () => !!(aud.all || aud.lists.length || aud.segments.length || aud.joined_days || aud.exclude_lists.length || aud.exclude_segments.length);
+  let mode = !groupsOn() && aud.people.length ? 'only' : 'groups';
+  const joinedSel = select([['0', 'No'], ['1', 'In the last day'], ['7', 'In the last 7 days'], ['30', 'In the last 30 days'], ['90', 'In the last 90 days'],
+    ...([0, 1, 7, 30, 90].includes(aud.joined_days || 0) ? [] : [[String(aud.joined_days), `In the last ${aud.joined_days} days`]])], String(aud.joined_days || 0),
+    (x) => { aud.joined_days = Number(x); recount(); }, { 'aria-label': 'People who joined recently' });
+  const pickSlot = h('div', {});
+  const groupsBox = h('div', { class: 'stack' },
+    check('Every subscriber of this brand', aud.all, (on) => { aud.all = on; recount(); }),
+    h('div', { class: 'grid cols-2' }, group('People on these lists', 'lists', lists), group('People in these segments', 'segments', segments)),
+    h('div', { class: 'grid cols-2' }, pickSlot, h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, 'People who joined recently'), joinedSel)),
+    h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Leave some people out'),
+      h('div', { class: 'grid cols-2', style: { marginTop: '10px' } }, group('Not on these lists', 'exclude_lists', lists.map((l) => ({ id: l.id, name: l.name }))), group('Not in these segments', 'exclude_segments', segments)),
+      h('small', {}, 'People you pick by name are never left out.')));
+  const onlyBox = h('div', { class: 'stack' }, h('p', { class: 'muted', style: { margin: 0 } }, 'Search for each person and tick them. Only the people ticked here get it.'));
+  // The picker moves between the two boxes so there is one search, wherever it is used.
+  const place = () => {
+    groupsBox.hidden = mode !== 'groups'; onlyBox.hidden = mode !== 'only';
+    (mode === 'only' ? onlyBox : pickSlot).append(picker);
+    picker.querySelector('h3').textContent = mode === 'only' ? 'People' : 'Add specific people too';
+  };
+  const modeRow = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'How to choose who gets it' },
+    ...[['groups', 'Groups of people'], ['only', 'Only people I pick']].map(([key, label]) => h('label', { class: 'seg-opt' },
+      h('input', { type: 'radio', name: 'who-mode', value: key, checked: mode === key, onchange: () => {
+        mode = key;
+        if (key === 'only') {
+          // Everything but the picked people is cleared, and the boxes on the other side are unticked to match.
+          Object.assign(aud, { all: false, lists: [], segments: [], exclude_lists: [], exclude_segments: [], joined_days: 0 });
+          groupsBox.querySelectorAll('input').forEach((x) => { if (x.type === 'checkbox') x.checked = false; });
+          joinedSel.value = '0';
+        }
+        place(); recount();
+      } }), h('span', {}, label))));
+  place();
+
   const review = act(async () => {
     await save();
     const r = await api('GET', B('/campaigns/' + id));
@@ -186,15 +222,7 @@ export async function campaignPage(id) {
       h('div', { class: 'row' }, pill('draft'),
         h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox('Delete this draft?', 'It cannot be brought back.', { label: 'Delete', danger: true })) { await api('DELETE', B('/campaigns/' + id)); setDirty(null); go(`/b/${b.id}/campaigns`); } }) }, 'Delete'),
         h('button', { class: 'btn', onclick: act(async () => { await save(); toast('Saved.'); }) }, 'Save draft'), h('button', { class: 'btn primary', onclick: review }, 'Review and approve…')))),
-    h('div', { class: 'card stack' }, h('h2', {}, 'Who gets it'),
-      check('Every subscriber of this brand', aud.all, (on) => { aud.all = on; recount(); }),
-      h('div', { class: 'grid cols-2' }, group('People on these lists', 'lists', lists), group('People in these segments', 'segments', segments)),
-      h('div', { class: 'grid cols-2' }, picker, h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, 'People who joined recently'),
-        select([['0', 'No'], ['1', 'In the last day'], ['7', 'In the last 7 days'], ['30', 'In the last 30 days'], ['90', 'In the last 90 days'],
-          ...([0, 1, 7, 30, 90].includes(aud.joined_days || 0) ? [] : [[String(aud.joined_days), `In the last ${aud.joined_days} days`]])], String(aud.joined_days || 0),
-          (x) => { aud.joined_days = Number(x); recount(); }, { 'aria-label': 'People who joined recently' }))),
-      h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Leave some people out'),
-        h('div', { class: 'grid cols-2', style: { marginTop: '10px' } }, group('Not on these lists', 'exclude_lists', lists.map((l) => ({ id: l.id, name: l.name }))), group('Not in these segments', 'exclude_segments', segments))),
+    h('div', { class: 'card stack' }, h('h2', {}, 'Who gets it'), modeRow, groupsBox, onlyBox,
       countEl, h('small', {}, sms ? 'Only people who agreed to marketing texts are ever included. Someone on two lists gets one text.' : 'Only subscribed people are ever included. Someone on two lists gets one email.')),
     sms ? h('div', { class: 'card stack' }, h('h2', {}, 'The text'), ed.el) : ed.el);
 }

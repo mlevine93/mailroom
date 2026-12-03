@@ -314,6 +314,11 @@ test('a campaign can go to hand-picked people and to everyone who joined recentl
   assert.deepEqual(names({ people: [a.id, off.id] }), ['a@x.test'], 'someone not subscribed is still left out');
   assert.deepEqual(names({ joined_days: 30 }), ['fresh@x.test']);
   assert.deepEqual(names({ people: [a.id], joined_days: 30 }), ['a@x.test', 'fresh@x.test']);
+  // A person picked by name stays in even when a "leave out" rule would remove them.
+  const club = t.app.db.insert(`INSERT INTO lists(brand_id, name, created_at) VALUES(?, 'Club', 1)`, t.brandId);
+  addToList(t.app, t.brandId, club, a.id, { source: 'test', trigger: false });
+  assert.deepEqual(names({ all: true, exclude_lists: [club] }).includes('a@x.test'), false);
+  assert.deepEqual(names({ all: true, exclude_lists: [club], people: [a.id] }).includes('a@x.test'), true);
   // Another brand's person cannot be added by id.
   const other = t.app.db.insert(`INSERT INTO brands(slug, name, from_name, from_email, postal_address, provider, live, public_key, created_at) VALUES('o','O','O','o@o.test','x','none',0,'pk_o',1)`);
   const stranger = upsertProfile(t.app, other, { email: 's@x.test' }, { consent: true, source: 'test' }).profile;
