@@ -35,16 +35,17 @@ export async function homePage() {
       h('h2', {}, todo[0].title), h('p', {}, todo[0].why),
       h('a', { class: 'btn primary big', href: link(todo[0].to) }, todo[0].cta),
       h('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Setup progress', 'aria-valuemin': '0', 'aria-valuemax': String(steps.length), 'aria-valuenow': String(doneCount) }, h('span', { style: { width: Math.round((100 * doneCount) / steps.length) + '%' } }))) : null,
-    todo.length ? h('div', { class: 'card' }, h('h2', {}, 'All the steps'),
+    todo.length ? h('details', { class: 'card allsteps' }, h('summary', {}, `See all ${steps.length} steps`),
       h('ul', { class: 'plain steps' }, steps.map((c) => h('li', {}, h('span', { class: 'dot' + (c.done ? ' done' : ''), 'aria-hidden': 'true' }, c.done ? '✓' : ''),
         h('span', { class: 'grow' + (c.done ? ' done-text' : '') }, c.title, c.done ? h('span', { class: 'sr' }, ' (done)') : null),
         c.done ? null : h('a', { class: 'btn small', href: link(c.to), 'aria-label': `${c.cta}: ${c.title}` }, c.cta))))) : null,
-    h('div', { class: 'grid cols-4' },
+    // Numbers and charts wait until setup is done: before that they are mostly zeros and only add noise.
+    todo.length ? null : h('div', { class: 'grid cols-4' },
       stat(num(m.sent), 'Emails sent', m.dry ? `plus ${num(m.dry)} written in test mode` : null),
       stat(pct(m.opened, m.sent), 'Opened', `${num(m.opened)} people`),
       stat(pct(m.clicked, m.sent), 'Clicked', `${num(m.clicked)} people`),
       stat(num(d.people.subscribed), 'Subscribers', `${num(d.people.total)} people in total, ${num(d.people.fresh)} new`)),
-    h('div', { class: 'grid cols-2' },
+    todo.length ? null : h('div', { class: 'grid cols-2' },
       h('div', { class: 'card' }, h('h2', {}, 'Emails per day'),
         out ? h('div', { class: 'bars', role: 'img', 'aria-label': `${num(out)} emails over the last 30 days` }, days.map((x) => {
           const n = (x.sent || 0) + (x.dry || 0);

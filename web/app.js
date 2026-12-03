@@ -6,10 +6,11 @@ import { settingsPage } from './pages/settings.js';
 import { loginsPage, joinScreen } from './pages/logins.js';
 
 const root = document.getElementById('app');
-const NAV = [
-  ['home', 'Home', 'home'], ['people', 'People', 'people'], ['audiences', 'Lists & segments', 'lists'], ['campaigns', 'Campaigns', 'send'],
-  ['flows', 'Automations', 'flow'], ['emails', 'Saved emails', 'mail'], ['outbox', 'Outbox', 'inbox'], ['forms', 'Sign-up forms', 'form'], ['settings', 'Settings', 'cog'],
-];
+// Four places to go. Everything about writing and sending lives under Emails, with its own row of tabs.
+const NAV = [['home', 'Home', 'home'], ['people', 'People', 'people'], ['campaigns', 'Emails', 'send'], ['settings', 'Settings', 'cog']];
+const EMAIL_TABS = [['campaigns', 'Campaigns'], ['flows', 'Automations'], ['emails', 'Saved emails'], ['outbox', 'Outbox']];
+const MORE = [['audiences', 'Lists & segments', 'lists'], ['forms', 'Sign-up forms', 'form']];
+const groupOf = (section) => (EMAIL_TABS.some(([k]) => k === section) ? 'campaigns' : section);
 const PAGES = {
   home: homePage, people: (a) => (a[0] ? profilePage(a[0]) : peoplePage()), audiences: audiencesPage,
   campaigns: (a) => (a[0] ? campaignPage(a[0]) : campaignsPage()), flows: (a) => (a[0] ? flowPage(a[0]) : flowsPage()),
@@ -61,7 +62,9 @@ function shell(section, content) {
       h('span', { class: 'name' }, b.name, h('span', { class: 'sub' }, b.live ? 'Live' : 'Test mode')), icon('chev'))
       : null,
     b ? h('nav', { class: 'nav', 'aria-label': 'Sections' }, NAV.map(([key, label, ic]) =>
-      h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === section ? 'page' : null, title: label }, icon(ic), h('span', {}, label)))) : null,
+      h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === groupOf(section) ? 'page' : null, title: label }, icon(ic), h('span', {}, label))),
+      h('details', { class: 'more', open: MORE.some(([k]) => k === section) || null }, h('summary', {}, 'More'),
+        MORE.map(([key, label, ic]) => h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === section ? 'page' : null, title: label }, icon(ic), h('span', {}, label))))) : null,
     h('div', { class: 'foot' },
       h('a', { class: 'btn ghost small', href: '#/brands' }, icon('grid'), 'All brands'),
       state.role === 'owner' ? h('a', { class: 'btn ghost small', href: '#/logins', 'aria-current': section === 'logins' ? 'page' : null }, icon('people'), 'Logins') : null,
@@ -69,10 +72,12 @@ function shell(section, content) {
       h('button', { class: 'btn ghost small', onclick: act(async () => { await api('POST', '/api/logout', {}); location.reload(); }) }, 'Sign out')));
   const banner = !b ? null : b.live
     ? h('div', { class: 'banner live' }, h('span', { class: 'grow' }, h('b', {}, 'Live. '), `Approved campaigns and automations that are on send real messages${b.from_email ? ' from ' + b.from_email : ''}.`))
-    : h('div', { class: 'banner' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode. '), h('span', { class: 'more' }, 'Campaigns and automations reach no one: every message is written to the Outbox so you can read exactly what would go out. Only a test you send yourself goes out as a real email.')),
-      h('a', { class: 'btn small', href: `#/b/${b.id}/settings/sending` }, 'Sending settings'));
+    : h('div', { class: 'banner slim' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode: '), 'nothing reaches anyone yet. ',
+      h('a', { href: `#/b/${b.id}/outbox` }, 'See what would go out')));
+  const sub = b && groupOf(section) === 'campaigns' ? h('nav', { class: 'subtabs', 'aria-label': 'Emails' }, EMAIL_TABS.map(([key, label]) =>
+    h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === section ? 'page' : null }, label))) : null;
   root.className = 'shell';
-  root.replaceChildren(side, h('main', { class: 'main', id: 'main', tabindex: '-1' }, banner, content));
+  root.replaceChildren(side, h('main', { class: 'main', id: 'main', tabindex: '-1' }, banner, sub, content));
 }
 
 let current = location.hash;

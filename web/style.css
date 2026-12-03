@@ -184,3 +184,20 @@ input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]),
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 1000px) { .tabs { flex-wrap: nowrap; overflow-x: auto; padding: 4px 4px 8px; margin: 0 -4px; } .nav { flex-direction: row; } .side .wordmark, .side .foot small { display: none; } .side { padding: 12px 14px; gap: 8px; } }
 
+
+/* simpler shell: one-line test banner, a "More" fold in the menu, tabs inside Emails, steps folded on Home */
+.banner.slim { padding: 10px 16px; font-size: 15px; }
+.banner.slim a { color: var(--ink); font-weight: 650; }
+.nav details.more { margin-top: 6px; }
+.nav details.more > summary { cursor: pointer; list-style: none; padding: 10px 12px; border-radius: var(--radius-s); color: var(--ink-3); font-weight: 600; }
+.nav details.more > summary::-webkit-details-marker { display: none; }
+.nav details.more > summary::after { content: " +"; }
+.nav details.more[open] > summary::after { content: " \2212"; }
+.nav details.more > summary:hover { background: var(--sunk); color: var(--ink); }
+.subtabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 18px; }
+.subtabs a { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--ink-2); text-decoration: none; font-weight: 600; font-size: 15px; }
+.subtabs a:hover { background: var(--sunk); color: var(--ink); }
+.subtabs a[aria-current="page"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+details.allsteps > summary { cursor: pointer; font-weight: 700; font-size: 17px; }
+details.allsteps[open] > summary { margin-bottom: 12px; }
+@media (max-width: 1000px) { .nav details.more { margin-top: 0; } .nav details.more[open] { display: contents; } }
