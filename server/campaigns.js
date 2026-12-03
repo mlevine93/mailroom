@@ -4,8 +4,13 @@ import { matchProfiles } from './rules.js';
 import { enqueue } from './sender.js';
 
 export function cleanAudience(a) {
-  const ids = (v) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50) : []);
-  return { all: !!a?.all, lists: ids(a?.lists), segments: ids(a?.segments), exclude_lists: ids(a?.exclude_lists), exclude_segments: ids(a?.exclude_segments) };
+  const ids = (v, max = 50) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, max) : []);
+  const days = Math.floor(Number(a?.joined_days));
+  return {
+    all: !!a?.all, lists: ids(a?.lists), segments: ids(a?.segments), exclude_lists: ids(a?.exclude_lists), exclude_segments: ids(a?.exclude_segments),
+    // Hand-picked people, and everyone who joined in the last N days.
+    people: ids(a?.people, 500), joined_days: days >= 1 && days <= 365 ? days : 0,
+  };
 }
 
 // Who would get this campaign right now. Only people with marketing consent, never suppressed addresses.
@@ -22,6 +27,11 @@ export function audienceProfiles(app, brandId, audienceJson, channel = 'email') 
     const s = db.get('SELECT * FROM segments WHERE id = ? AND brand_id = ?', id, brandId);
     if (s) add(matchProfiles(app, brandId, parse(s.rules, {})));
   }
+  for (let i = 0; i < a.people.length; i += 400) {
+    const chunk = a.people.slice(i, i + 400);
+    add(db.all(`SELECT * FROM profiles WHERE brand_id = ? AND id IN (${chunk.map(() => '?').join(',')})`, brandId, ...chunk));
+  }
+  if (a.joined_days) add(db.all('SELECT * FROM profiles WHERE brand_id = ? AND created_at >= ?', brandId, app.now() - a.joined_days * 86400e3));
   for (const id of a.exclude_lists) {
     for (const r of db.all('SELECT m.profile_id FROM list_members m JOIN lists l ON l.id = m.list_id WHERE l.id = ? AND l.brand_id = ?', id, brandId)) pick.delete(r.profile_id);
   }

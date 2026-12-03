@@ -5,7 +5,7 @@ import { openDb } from '../server/db.js';
 import { createApp } from '../server/index.js';
 import { upsertProfile, addToList, trackEvent, unsubscribe, suppress } from '../server/audience.js';
 import { tickFlows, cleanSteps } from '../server/flows.js';
-import { tickCampaigns } from '../server/campaigns.js';
+import { tickCampaigns, audienceProfiles, cleanAudience } from '../server/campaigns.js';
 import { tickSender } from '../server/sender.js';
 import { renderTags, buildEmail, applyTracking, contextFor, markdown } from '../server/render.js';
 import { evaluate, matchProfiles } from '../server/rules.js';
@@ -301,4 +301,23 @@ test('smtp client talks to a real socket and builds valid MIME', async () => {
     assert.ok(data.includes(Buffer.from('<p>Hi</p>').toString('base64')));
   } finally { server.close(); }
   assert.match(buildMime({ from: 'a@b.co', to: 'c@d.co', subject: 's', html: 'h', text: 't' }).data, /multipart\/alternative/);
+});
+
+test('a campaign can go to hand-picked people and to everyone who joined recently, and still only to subscribed people', () => {
+  const t = setup();
+  const p = (email, consent = true) => upsertProfile(t.app, t.brandId, { email }, { consent, source: 'test' }).profile;
+  const a = p('a@x.test'); const b = p('b@x.test'); const off = p('off@x.test', false);
+  t.advance(40 * DAY);
+  const fresh = p('fresh@x.test');
+  const names = (aud) => audienceProfiles(t.app, t.brandId, aud).eligible.map((x) => x.email).sort();
+  assert.deepEqual(names({ people: [a.id, b.id] }), ['a@x.test', 'b@x.test']);
+  assert.deepEqual(names({ people: [a.id, off.id] }), ['a@x.test'], 'someone not subscribed is still left out');
+  assert.deepEqual(names({ joined_days: 30 }), ['fresh@x.test']);
+  assert.deepEqual(names({ people: [a.id], joined_days: 30 }), ['a@x.test', 'fresh@x.test']);
+  // Another brand's person cannot be added by id.
+  const other = t.app.db.insert(`INSERT INTO brands(slug, name, from_name, from_email, postal_address, provider, live, public_key, created_at) VALUES('o','O','O','o@o.test','x','none',0,'pk_o',1)`);
+  const stranger = upsertProfile(t.app, other, { email: 's@x.test' }, { consent: true, source: 'test' }).profile;
+  assert.deepEqual(names({ people: [stranger.id] }), []);
+  assert.equal(cleanAudience({ joined_days: 9999 }).joined_days, 0);
+  assert.equal(cleanAudience({ people: Array.from({ length: 900 }, (_, i) => i + 1) }).people.length, 500);
 });

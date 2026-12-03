@@ -201,3 +201,9 @@ input:not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]),
 details.allsteps > summary { cursor: pointer; font-weight: 700; font-size: 17px; }
 details.allsteps[open] > summary { margin-bottom: 12px; }
 @media (max-width: 1000px) { .nav details.more { margin-top: 0; } .nav details.more[open] { display: contents; } }
+
+/* hand-picked people on a campaign */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; border-radius: 999px; background: var(--sunk); border: 1px solid var(--line-2); font-size: 14px; }
+.chip-x { border: 0; background: none; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 6px; border-radius: 999px; color: var(--ink-2); }
+.chip-x:hover, .chip-x:focus-visible { background: var(--line); color: var(--ink); }

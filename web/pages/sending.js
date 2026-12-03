@@ -105,6 +105,27 @@ export async function campaignPage(id) {
   const toggle = (key, idv) => (on) => { aud[key] = on ? [...new Set([...aud[key], idv])] : aud[key].filter((x) => x !== idv); recount(); };
   const group = (title, key, items) => (items.length ? h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, title), items.map((x) => check(x.name + (x.subscribed != null ? (sms ? ` (${num(x.sms_subscribed)} agreed to texts)` : ` (${num(x.subscribed)} subscribed)`) : ''), aud[key].includes(x.id), toggle(key, x.id)))) : null);
 
+  // Specific people: search by name or email and tick the ones to include.
+  aud.people = aud.people || [];
+  const chosen = new Map((await Promise.all(aud.people.map((pid) => api('GET', B('/profiles/' + pid)).then((r) => r.profile).catch(() => null)))).filter(Boolean).map((p) => [p.id, p]));
+  aud.people = [...chosen.keys()];
+  const label = (p) => [p.first_name, p.last_name].filter(Boolean).join(' ') ? `${[p.first_name, p.last_name].filter(Boolean).join(' ')} (${p.email})` : p.email;
+  const chips = h('div', { class: 'chips' });
+  const results = h('div', { class: 'stack', style: { gap: '4px' } });
+  const drawChips = () => fill(chips, ...[...chosen.values()].map((p) => h('span', { class: 'chip' }, label(p),
+    h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove ${p.email}`, onclick: () => { chosen.delete(p.id); aud.people = [...chosen.keys()]; drawChips(); drawResults(lastRows); recount(); } }, '×'))));
+  let lastRows = [];
+  const drawResults = (rows) => { lastRows = rows; fill(results, ...rows.map((p) => check(label(p) + (p.status === 'subscribed' ? '' : ` (${p.status}, will be left out)`), chosen.has(p.id),
+    (on) => { if (on) chosen.set(p.id, p); else chosen.delete(p.id); aud.people = [...chosen.keys()]; drawChips(); recount(); }))); };
+  let st;
+  const search = input('', (q) => { clearTimeout(st); st = setTimeout(async () => {
+    if (!q.trim()) return drawResults([]);
+    const r = await api('GET', B('/profiles?page=1&q=' + encodeURIComponent(q.trim()))).catch(() => ({ rows: [] }));
+    drawResults(r.rows.slice(0, 8));
+  }, 250); }, { type: 'search', placeholder: 'Search by name or email', 'aria-label': 'Search people to add' });
+  const picker = h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, 'Specific people'), search, results, chips);
+  drawChips();
+
   const review = act(async () => {
     await save();
     const r = await api('GET', B('/campaigns/' + id));
@@ -162,6 +183,9 @@ export async function campaignPage(id) {
     h('div', { class: 'card stack' }, h('h2', {}, 'Who gets it'),
       check('Every subscriber of this brand', aud.all, (on) => { aud.all = on; recount(); }),
       h('div', { class: 'grid cols-2' }, group('People on these lists', 'lists', lists), group('People in these segments', 'segments', segments)),
+      h('div', { class: 'grid cols-2' }, picker, h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', {}, 'People who joined recently'),
+        select([['0', 'No'], ['1', 'In the last day'], ['7', 'In the last 7 days'], ['30', 'In the last 30 days'], ['90', 'In the last 90 days']], String(aud.joined_days || 0),
+          (x) => { aud.joined_days = Number(x); recount(); }, { 'aria-label': 'People who joined recently' }))),
       h('details', {}, h('summary', { style: { cursor: 'pointer', fontWeight: 600, fontSize: '14px' } }, 'Leave some people out'),
         h('div', { class: 'grid cols-2', style: { marginTop: '10px' } }, group('Not on these lists', 'exclude_lists', lists.map((l) => ({ id: l.id, name: l.name }))), group('Not in these segments', 'exclude_segments', segments))),
       countEl, h('small', {}, sms ? 'Only people who agreed to marketing texts are ever included. Someone on two lists gets one text.' : 'Only subscribed people are ever included. Someone on two lists gets one email.')),
