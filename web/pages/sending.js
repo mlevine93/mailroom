@@ -59,8 +59,11 @@ export async function campaignsPage() {
 }
 
 export async function campaignPage(id) {
+  const asked = state.brand?.id;
   const [d, { lists, segments }] = await Promise.all([api('GET', B('/campaigns/' + id)), api('GET', B('/lists'))]);
   const c = d.campaign;
+  // Keep the brand's pause banner current while this page refreshes itself.
+  if (state.brand && state.brand.id === asked && typeof d.send_paused === 'string') state.brand.send_paused = d.send_paused;
   const back = h('a', { class: 'crumb', href: link('campaigns') }, '← Campaigns');
   const b = state.brand;
   const sms = c.channel === 'sms';
@@ -79,8 +82,12 @@ export async function campaignPage(id) {
       h('button', { class: 'btn', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/duplicate`), {}); go(`/b/${b.id}/campaigns/${r.id}`); }) }, 'Duplicate'),
       ['sent', 'cancelled'].includes(c.status) ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox('Delete this campaign?', 'Its numbers go with it. The messages themselves stay in the Outbox.', { label: 'Delete', danger: true })) { await api('DELETE', B('/campaigns/' + id)); go(`/b/${b.id}/campaigns`); } }) }, 'Delete') : null)),
     c.status === 'scheduled' ? h('div', { class: 'note' }, `Approved. It starts ${when(c.scheduled_at)}.`) : null,
+    c.status === 'paused' ? h('div', { class: 'note bad', role: 'alert' }, h('b', {}, 'This campaign stopped itself. '), c.paused_reason.replace(/^[A-Za-z ]+ paused: /, ''), ` The ${num(s.queued)} not yet sent are waiting. `,
+      h('div', { class: 'row', style: { marginTop: '8px' } },
+        h('button', { class: 'btn small', onclick: act(async () => { if (await confirmBox('Send to the rest?', `The ${num(s.queued)} people still waiting get this email. If bounces or spam reports stay this high, it stops again.`, { label: 'Resume' })) { await api('POST', B(`/campaigns/${id}/resume`), {}); rerender(); } }) }, 'Resume'),
+        h('button', { class: 'btn small danger', onclick: act(async () => { if (await confirmBox('Cancel the rest?', `Emails already sent stay sent. The ${num(s.queued)} still waiting are cancelled.`, { label: 'Cancel the rest', danger: true })) { await api('POST', B(`/campaigns/${id}/cancel`), {}); rerender(); } }) }, 'Cancel the rest'))) : null,
     d.paused && c.status === 'sending' ? h('div', { class: 'note bad', role: 'alert' }, h('b', {}, 'Sending is paused. '), `Your sending service refused the last message: ${d.paused.reason} Nobody was skipped. It tries again ${ago(d.paused.until)}; fix the problem in Settings to get going sooner.`) : null,
-    s.failed && c.status !== 'cancelled' ? h('div', { class: 'note warn' }, `${count(s.failed, 'message')} failed. `, h('a', { href: link('outbox') }, 'See why in the Outbox'), '. ',
+    s.failed && !['cancelled', 'paused'].includes(c.status) ? h('div', { class: 'note warn' }, `${count(s.failed, 'message')} failed. `, h('a', { href: link('outbox') }, 'See why in the Outbox'), '. ',
       h('button', { class: 'btn small', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/retry-failed`), {}); toast(r.retried ? `Trying ${count(r.retried, 'message')} again.` : 'Nothing can be retried safely: these may already have arrived.'); rerender(); }) }, 'Try the failed ones again')) : null,
     !s.sent && s.dry ? h('div', { class: 'note warn' }, `This was a practice run. ${count(s.dry, what)} went to the Outbox and nobody was contacted. `, h('a', { href: link('outbox') }, 'Read them in the Outbox'), '. When you are happy, press "Send this for real".') : null,
     h('div', { class: 'grid ' + (sms ? 'cols-2' : 'cols-4') },

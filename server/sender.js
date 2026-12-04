@@ -9,6 +9,7 @@ import { SMS_PROVIDERS, renderSms, quietUntil, smsSettings, normPhone, DEAD_NUMB
 import { sendResend } from './providers/resend.js';
 import { sendSmtp } from './providers/smtp.js';
 import { managedBlock, managedSendConfig } from './managed.js';
+import { brandPaused, onReport, checkCampaign } from './breaker.js';
 
 export const PROVIDERS = {
   resend: { label: 'Resend', fields: ['api_key'], secret: ['api_key'], send: sendResend },
@@ -78,6 +79,8 @@ export function prepare(app, msg) {
   if (!profile) return { action: 'skip', reason: 'person was deleted' };
   const src = contentFor(app, msg);
   if (!src) return { action: 'skip', reason: 'the email was removed before it could send' };
+  // A campaign stopped by the circuit breaker keeps everyone not yet sent to, until it is resumed or cancelled.
+  if (src.campaign?.status === 'paused') return { action: 'hold', until: app.now() + 6 * 3600e3 };
   if (src.campaign && src.campaign.status !== 'sending') return { action: 'skip', reason: 'campaign was cancelled' };
   if (src.flow) {
     // A paused automation holds its mail; an exit event or an ended run cancels it.
@@ -105,7 +108,7 @@ export function prepare(app, msg) {
   const live = !!brand.live && brand.provider !== 'none' && (!src.campaign || !!src.campaign.approved_live);
   // A campaign approved for real waits if the brand is switched to test mode part-way; it is not used up as a practice run.
   if (src.campaign?.approved_live && !live) return { action: 'hold' };
-  return { action: live ? 'send' : 'dry', brand, profile, subject: built.subject, html, text: built.text, headers, fromName: src.content.from_name || '', replyTo: src.content.reply_to || '' };
+  return { action: live ? 'send' : 'dry', brand, profile, marketing: !!src.marketing, subject: built.subject, html, text: built.text, headers, fromName: src.content.from_name || '', replyTo: src.content.reply_to || '' };
 }
 
 // The same decisions for a text message. Texts have their own consent, their own sending service and quiet hours.
@@ -214,6 +217,22 @@ async function deliver(app, msg) {
       }
     }
   }
+  // The circuit breaker: too many bounces or spam reports stop marketing mail until someone resumes it.
+  // Receipts and other order and account emails still go.
+  if (msg.kind === 'campaign' && msg.campaign_id) {
+    const c = db.get('SELECT * FROM campaigns WHERE id = ?', msg.campaign_id);
+    if (c?.status === 'sending' && c.approved_live && checkCampaign(app, c)) {
+      db.run(`UPDATE messages SET send_after = ? WHERE id = ? AND status = 'queued'`, app.now() + 6 * 3600e3, msg.id);
+      return 'hold';
+    }
+  }
+  if (plan.marketing) {
+    const why = brandPaused(app, plan.brand);
+    if (why) {
+      db.run(`UPDATE messages SET reason = ?, send_after = ? WHERE id = ? AND status = 'queued'`, 'waiting: ' + why, app.now() + 6 * 3600e3, msg.id);
+      return 'hold';
+    }
+  }
   // Claim the row before the network call. If the process dies mid-send the row stays "sending" and is never retried blindly.
   const claimed = db.run(`UPDATE messages SET status = 'sending', subject = ?, html = ?, text = ?, attempts = attempts + 1 WHERE id = ? AND status = 'queued'`,
     plan.subject, plan.html, plan.text, msg.id);
@@ -252,6 +271,8 @@ async function deliver(app, msg) {
       // A mail server that says the mailbox does not exist is a hard bounce: never try that address again.
       if (e.badAddress && msg.channel !== 'sms' && msg.to_email) {
         db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,'bounce',?)`, msg.id, plan.brand.id, app.now());
+        db.run(`UPDATE messages SET sent_at = ? WHERE id = ?`, app.now(), msg.id); // so the bounce counts toward the brand's numbers
+        onReport(app, plan.brand.id, msg.campaign_id);
         suppress(app, plan.brand.id, msg.to_email, 'bounce');
       }
       return 'fail';
@@ -335,6 +356,15 @@ export async function tickSender(app) {
       for (const channel of ['email', 'sms']) {
         const live = !!brand.live && (channel === 'sms' ? brand.sms_provider : brand.provider) !== 'none';
         if (live && sendingPause(app, brand.id, channel)) continue;
+        // Circuit breaker on: campaign email waits in one step, so it cannot take the slots receipts and confirmations need.
+        if (live && channel === 'email') {
+          const why = brandPaused(app, brand);
+          if (why) {
+            const flows = app.db.all('SELECT * FROM flows WHERE brand_id = ?', brand.id).filter(isMarketing).map((f) => f.id);
+            app.db.run(`UPDATE messages SET reason = ?, send_after = ? WHERE brand_id = ? AND channel = 'email' AND status = 'queued' AND send_after <= ?
+              AND (campaign_id IS NOT NULL OR flow_id IN (${flows.map(() => '?').join(',') || 'NULL'}))`, 'waiting: ' + why, now + 6 * 3600e3, brand.id, now, ...flows);
+          }
+        }
         const pace = channel === 'sms' ? smsSettings(brand).rate_per_min : Math.max(1, Number(brand.rate_per_min) || 30);
         // Spread the minute's allowance over the worker's ticks, so the sending service never sees one big burst.
         const perTick = Math.max(1, Math.ceil(pace * Math.min(app.cfg.tickMs || 5000, 60e3) / 60e3));
@@ -342,7 +372,8 @@ export async function tickSender(app) {
         if (!room) continue;
         // Mail held by a paused automation is left out, so it cannot crowd the queue.
         const batch = app.db.all(`SELECT * FROM messages WHERE brand_id = ? AND channel = ? AND status = 'queued' AND send_after <= ?
-            AND (flow_id IS NULL OR flow_id IN (SELECT id FROM flows WHERE status = 'live')) ORDER BY send_after, id LIMIT ?`, brand.id, channel, now, Math.min(room, 200));
+            AND (flow_id IS NULL OR flow_id IN (SELECT id FROM flows WHERE status = 'live'))
+            AND (campaign_id IS NULL OR campaign_id NOT IN (SELECT id FROM campaigns WHERE status = 'paused')) ORDER BY send_after, id LIMIT ?`, brand.id, channel, now, Math.min(room, 200));
         for (const msg of batch) {
           if (app.stopping) return handled;
           await deliver(app, msg); handled++;

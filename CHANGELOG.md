@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 (2026-12-04)
+
+**Bounce and spam circuit breaker**
+- A brand's marketing email pauses when more than 2% of its emails go to addresses that do not exist (at least 3), or more than 0.1% are marked as spam (at least 2). It is judged over the last 30 days once there are at least 100 real emails to judge. Receipts, sign-up confirmations and test emails keep going.
+- A live campaign that crosses either line stops partway and holds everyone not yet sent to. Its page offers Resume or Cancel the rest.
+- A pause stays until someone presses Resume. The count then starts again from that moment. Automation emails held for more than a day are dropped instead of arriving late.
+- A banner warns a live brand when bounce and spam reports are not connected, because the breaker cannot see anything without them.
+- Temporary bounces (a full inbox) are now recorded apart from bounces to addresses that do not exist, and never count. Older records are sorted on upgrade.
+
 ## 0.5.5 (2026-12-04)
 
 Fixes from a full audit (security, sending, data, ease of use). Nothing here changes what a subscriber sees in a normal email.

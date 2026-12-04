@@ -191,6 +191,19 @@ export const MIGRATIONS = [
   CREATE INDEX profiles_shopify_customer ON profiles(brand_id, json_extract(props, '$.shopify_customer_id'));
   ALTER TABLE flows ADD COLUMN resumed_at INTEGER;
   `,
+  `
+  ALTER TABLE brands ADD COLUMN send_paused TEXT NOT NULL DEFAULT '';
+  ALTER TABLE brands ADD COLUMN send_paused_at INTEGER;
+  ALTER TABLE brands ADD COLUMN health_cleared_at INTEGER;
+  ALTER TABLE campaigns ADD COLUMN resumed_at INTEGER;
+  CREATE INDEX message_events_brand ON message_events(brand_id, type);
+  UPDATE messages SET sent_at = (SELECT MIN(e.ts) FROM message_events e WHERE e.message_id = messages.id AND e.type = 'bounce')
+    WHERE status = 'failed' AND sent_at IS NULL AND EXISTS (SELECT 1 FROM message_events e WHERE e.message_id = messages.id AND e.type = 'bounce');
+  UPDATE message_events SET type = 'soft_bounce' WHERE type = 'bounce'
+    AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_events.message_id AND m.status = 'failed')
+    AND NOT EXISTS (SELECT 1 FROM messages m JOIN suppressions s ON s.brand_id = m.brand_id AND s.email = m.to_email
+      WHERE m.id = message_events.message_id AND s.reason = 'bounce' AND ABS(s.ts - message_events.ts) < 600000);
+  `,
 ];
 
 export function openDb(file = ':memory:') {

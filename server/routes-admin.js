@@ -8,6 +8,7 @@ import { upsertProfile, addToList, trackEvent, unsubscribe, getProfile, normEmai
 import { cleanRules, matchProfiles } from './rules.js';
 import { cleanSteps, cleanTrigger, flowStats, walkSteps, cleanReplyTo, findStep, MARKETING_EVENTS } from './flows.js';
 import { cleanAudience, audienceProfiles, campaignStats } from './campaigns.js';
+import { BREAKER, brandNumbers, brandPaused, resumeBrand, reportsStatus } from './breaker.js';
 import { buildEmail, contextFor, themeOf, cleanBlocks, renameSignatureTags, renameInBlocks, DEFAULT_THEME } from './render.js';
 import { cleanRichHtml, cleanSigName } from '../web/richtext.js';
 import { PROVIDERS, sendTest, sendTestSms, withSignatures, sendingPause } from './sender.js';
@@ -43,6 +44,7 @@ function brandOut(app, b) {
   return {
     ...b, theme: themeOf(b), live: !!b.live, track_opens: !!b.track_opens, track_clicks: !!b.track_clicks,
     provider_config: shown, has_secret: secretKeys.some((k) => !!cfg[k]), has_webhook_secret: !!cfg.webhook_secret,
+    bounce_reports: reportsStatus(app, b, cfg),
     webhook_url: `${app.cfg.publicUrl}/hooks/${b.provider === 'none' || b.provider === 'managed' ? 'resend' : b.provider}/${b.public_key}`,
     ...(b.provider === 'managed' ? { managed_usage: { sent: sentThisMonth(app, b.id), limit: limitFor(app, app.secrets.decrypt(b.provider_config)) } } : {}),
     ...smsOut(app, b),
@@ -742,6 +744,21 @@ export function adminRoutes(r, app) {
     return { ok: true };
   });
 
+  // ---- the circuit breaker ----
+  // The brand's bounce and spam numbers, the limits, and whether reports can arrive at all.
+  r.get(`${B}/health`, ({ brand }) => {
+    if (brand.live) brandPaused(app, brand);
+    brand = db.get('SELECT * FROM brands WHERE id = ?', brand.id);
+    const n = brandNumbers(app, brand);
+    return { ...n, paused: brand.send_paused || '', paused_at: brand.send_paused_at || null, limits: BREAKER, reports: reportsStatus(app, brand, app.secrets.decrypt(brand.provider_config)) };
+  });
+  r.post(`${B}/health/resume`, ({ brand }) => {
+    if (!brand.send_paused) fail(400, 'Sending is not paused.');
+    resumeBrand(app, brand.id);
+    audit(brand.id, 'sending.resumed', brand.send_paused);
+    return { ok: true };
+  });
+
   // ---- campaigns ----
   r.get(`${B}/campaigns`, ({ brand }) => ({
     campaigns: db.all('SELECT * FROM campaigns WHERE brand_id = ? ORDER BY id DESC', brand.id).map((c) => ({ ...campaignOut(c), html: undefined, blocks: undefined, stats: campaignStats(app, c.id) })),
@@ -759,7 +776,8 @@ export function adminRoutes(r, app) {
     const aud = audienceProfiles(app, brand.id, c.audience, c.channel);
     const pause = sendingPause(app, brand.id, c.channel === 'sms' ? 'sms' : 'email');
     return { campaign: campaignOut(c), stats: campaignStats(app, c.id), audience: { eligible: aud.eligible.length, total: aud.total, left_out: aud.left_out },
-      paused: pause ? { until: pause.until, reason: pause.reason } : null };
+      paused: pause ? { until: pause.until, reason: pause.reason } : null,
+      send_paused: db.get('SELECT send_paused FROM brands WHERE id = ?', brand.id).send_paused };
   });
   r.patch(`${B}/campaigns/:id`, ({ brand, params, body }) => {
     const c = own('campaigns', params.id, brand.id);
@@ -797,7 +815,7 @@ export function adminRoutes(r, app) {
   r.post(`${B}/campaigns/:id/cancel`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
     if (c.status === 'scheduled') db.run(`UPDATE campaigns SET status = 'draft', approved_at = NULL, scheduled_at = NULL WHERE id = ?`, c.id);
-    else if (c.status === 'sending') {
+    else if (c.status === 'sending' || c.status === 'paused') {
       db.tx(() => {
         db.run(`UPDATE messages SET status = 'skipped', reason = 'campaign cancelled' WHERE campaign_id = ? AND status = 'queued'`, c.id);
         db.run(`UPDATE campaigns SET status = 'cancelled', finished_at = ? WHERE id = ?`, app.now(), c.id);
@@ -806,12 +824,26 @@ export function adminRoutes(r, app) {
     audit(brand.id, 'campaign.cancel', c.name);
     return { ok: true };
   });
+  // A campaign the circuit breaker stopped: the owner has looked and wants the rest to go. Its numbers start again from now,
+  // so it is stopped again if the rest of the list behaves the same way.
+  r.post(`${B}/campaigns/:id/resume`, ({ brand, params }) => {
+    const c = own('campaigns', params.id, brand.id);
+    if (c.status !== 'paused') fail(400, 'This campaign is not paused.');
+    db.tx(() => {
+      db.run(`UPDATE campaigns SET status = 'sending', paused_reason = '', resumed_at = ? WHERE id = ?`, app.now(), c.id);
+      db.run(`UPDATE messages SET send_after = ? WHERE campaign_id = ? AND status = 'queued'`, app.now(), c.id);
+    });
+    audit(brand.id, 'campaign.resume', c.name);
+    return { ok: true };
+  });
   // People whose message failed (a wrong key, a full quota) get another try. Nobody who already got it is sent it again.
   r.post(`${B}/campaigns/:id/retry-failed`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
+    if (c.status === 'paused') fail(400, 'This campaign is paused. Resume it first.');
     if (!['sent', 'sending'].includes(c.status)) fail(400, 'Only a campaign that has started can be retried.');
     const n = db.tx(() => {
-      const r = db.run(`UPDATE messages SET status = 'queued', attempts = 0, reason = 'retried by owner', send_after = ? WHERE campaign_id = ? AND status = 'failed' AND reason NOT LIKE '%may or may not have arrived%' AND reason NOT LIKE 'interrupted%'`, app.now(), c.id);
+      const r = db.run(`UPDATE messages SET status = 'queued', attempts = 0, reason = 'retried by owner', send_after = ? WHERE campaign_id = ? AND status = 'failed' AND reason NOT LIKE '%may or may not have arrived%' AND reason NOT LIKE 'interrupted%'
+        AND id NOT IN (SELECT message_id FROM message_events WHERE type = 'bounce')`, app.now(), c.id);
       if (Number(r.changes)) db.run(`UPDATE campaigns SET status = 'sending', finished_at = NULL WHERE id = ?`, c.id);
       return Number(r.changes);
     });
@@ -825,7 +857,7 @@ export function adminRoutes(r, app) {
   });
   r.delete(`${B}/campaigns/:id`, ({ brand, params }) => {
     const c = own('campaigns', params.id, brand.id);
-    if (['scheduled', 'sending'].includes(c.status)) fail(400, 'Cancel the campaign before deleting it.');
+    if (['scheduled', 'sending', 'paused'].includes(c.status)) fail(400, 'Cancel the campaign before deleting it.');
     db.run('DELETE FROM campaigns WHERE id = ?', c.id);
     return { ok: true };
   });

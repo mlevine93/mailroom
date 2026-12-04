@@ -12,6 +12,7 @@ import { upsertProfile, addToList, trackEvent, unsubscribe, resubscribe, suppres
 import { smsSettings, twilioSignatureOk, isStop, isStart, isHelp, normPhone, DEAD_NUMBER_CODES } from './sms.js';
 import { esc, themeOf } from './render.js';
 import { backupLinkMatches, sendNewestBackup, markBackupLinkUsed } from './backup.js';
+import { onReport } from './breaker.js';
 
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Max-Age': '86400' };
@@ -433,12 +434,15 @@ function applyResendEvent(app, brandId, msg, type, d) {
     const to = msg.to_email;
     // A retried report (after a restart the in-memory repeat check is empty) is recorded once per email, so it cannot count twice.
     const record = (what) => { if (!db.get('SELECT 1 AS x FROM message_events WHERE message_id = ? AND type = ?', msg.id, what)) db.run('INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,?,?)', msg.id, brandId, what, app.now()); };
-    if (type === 'email.complained') { record('complaint'); if (to) suppress(app, brandId, to, 'complaint'); }
+    if (type === 'email.complained') { record('complaint'); if (to) suppress(app, brandId, to, 'complaint'); onReport(app, brandId, msg.campaign_id); }
     else if (type === 'email.bounced') {
-      record('bounce');
       const kind = String(d.bounce?.type || '').toLowerCase();
+      // A full inbox or a temporary error is a soft bounce: kept apart, so it does not count toward the circuit breaker.
+      const soft = /transient|temporary|soft/.test(kind);
+      record(soft ? 'soft_bounce' : 'bounce');
       // Only a permanent failure blocks the address. A full inbox or a temporary error does not.
-      if (to && !/transient|temporary|soft/.test(kind)) suppress(app, brandId, to, 'bounce');
+      if (to && !soft) suppress(app, brandId, to, 'bounce');
+      if (!soft) onReport(app, brandId, msg.campaign_id);
       // An erased person's email keeps no bounce text, which can quote their address.
       if (to) db.run(`UPDATE messages SET reason = ? WHERE id = ?`, 'bounced: ' + String(d.bounce?.message || kind || 'rejected by the receiving server').slice(0, 300), msg.id);
     } else if (type === 'email.delivered') record('delivered');

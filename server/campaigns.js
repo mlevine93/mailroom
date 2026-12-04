@@ -2,6 +2,7 @@
 import { parse } from './db.js';
 import { matchProfiles } from './rules.js';
 import { enqueue } from './sender.js';
+import { checkCampaign } from './breaker.js';
 
 export function cleanAudience(a) {
   const ids = (v, max = 50) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, max) : []);
@@ -72,8 +73,10 @@ export function tickCampaigns(app) {
       db.run(`UPDATE campaigns SET status = 'sending', started_at = ? WHERE id = ?`, now, c.id);
     });
   }
-  for (const c of db.all(`SELECT id FROM campaigns WHERE status = 'sending'`)) {
+  for (const c of db.all(`SELECT * FROM campaigns WHERE status = 'sending'`)) {
     const left = db.get(`SELECT COUNT(*) AS n FROM messages WHERE campaign_id = ? AND status IN ('queued','sending')`, c.id).n;
+    // Stop a real email send early if it is bouncing or being reported as spam. One with nobody left is simply finished.
+    if (left && c.approved_live && c.channel !== 'sms' && checkCampaign(app, c)) continue;
     if (!left) db.run(`UPDATE campaigns SET status = 'sent', finished_at = ? WHERE id = ?`, now, c.id);
   }
 }

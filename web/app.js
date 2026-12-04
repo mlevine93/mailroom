@@ -1,4 +1,4 @@
-import { h, api, state, toast, act, modal, menu, field, input, icon, go, isDirty, setDirty, num } from './ui.js';
+import { h, api, state, toast, act, modal, menu, field, input, icon, go, isDirty, setDirty, num, confirmBox } from './ui.js';
 import { homePage, brandsPage, outboxPage, formsPage } from './pages/main.js';
 import { peoplePage, profilePage, audiencesPage } from './pages/people.js';
 import { campaignsPage, campaignPage, emailsPage, emailPage, flowsPage, flowPage } from './pages/sending.js';
@@ -74,10 +74,20 @@ function shell(section, content) {
     ? h('div', { class: 'banner live' }, h('span', { class: 'grow' }, h('b', {}, 'Live. '), `Approved campaigns and automations that are on send real messages${b.from_email ? ' from ' + b.from_email : ''}.`))
     : h('div', { class: 'banner slim' }, h('span', { class: 'grow' }, h('b', {}, 'Test mode: '), 'nothing reaches anyone yet. ',
       h('a', { href: `#/b/${b.id}/outbox` }, 'See what would go out')));
+  // The circuit breaker stopped marketing mail, or it cannot see bounces and spam reports at all.
+  const health = !b || !b.live ? null : b.send_paused
+    ? h('div', { class: 'banner bad', role: 'alert' }, h('span', { class: 'grow' }, h('b', {}, 'Marketing email is paused. '), b.send_paused.replace(/^[A-Za-z ]+ paused: /, ''), ' Order and account emails still go.'),
+      h('button', { class: 'btn small', onclick: act(async () => {
+        if (!(await confirmBox('Resume marketing email?', 'Held campaigns and automation emails start going out again. If bounces or spam reports stay this high, sending stops again.', { label: 'Resume sending' }))) return;
+        await api('POST', `/api/admin/b/${b.id}/health/resume`, {}); await loadBrands(); toast('Sending resumed.'); rerender();
+      }) }, 'Resume'))
+    : b.bounce_reports === 'off'
+      ? h('div', { class: 'banner slim' }, h('span', { class: 'grow' }, h('b', {}, 'Bounce and spam reports are not connected. '), 'Without them, sending cannot stop itself when a list goes bad. ', h('a', { href: `#/b/${b.id}/settings` }, 'Connect them in Settings')))
+      : null;
   const sub = b && groupOf(section) === 'campaigns' ? h('nav', { class: 'subtabs', 'aria-label': 'Emails' }, EMAIL_TABS.map(([key, label]) =>
     h('a', { href: `#/b/${b.id}/${key}`, 'aria-current': key === section ? 'page' : null }, label))) : null;
   root.className = 'shell';
-  root.replaceChildren(side, h('main', { class: 'main', id: 'main', tabindex: '-1' }, banner, sub, content));
+  root.replaceChildren(side, h('main', { class: 'main', id: 'main', tabindex: '-1' }, banner, health, sub, content));
 }
 
 let current = location.hash;

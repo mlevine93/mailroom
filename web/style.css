@@ -39,6 +39,8 @@ main:focus { outline: none; }
 .banner { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-radius: var(--radius-s); background: var(--warn-soft); color: var(--ink); border: 1px solid var(--accent-edge); margin-bottom: 28px; font-size: 14.5px; }
 .banner.live { background: var(--good-soft); color: var(--good); border-color: #bfe3cf; }
 .banner b { font-weight: 760; } .banner .grow { flex: 1; }
+.banner.bad { background: var(--bad-soft); color: var(--bad); border-color: var(--bad); margin-top: -16px; }
+.banner.live + .banner.slim { margin-top: -16px; }
 .pagehead { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }
 .pagehead .grow { flex: 1; min-width: 200px; } .pagehead p { margin: 6px 0 0; color: var(--ink-3); font-size: 17px; max-width: 62ch; }
 .crumb { font-size: 13px; color: var(--ink-3); text-decoration: none; display: inline-block; margin-bottom: 4px; }
