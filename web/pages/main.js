@@ -31,7 +31,7 @@ export async function homePage() {
     pagehead(b.name, (todo.length ? `${doneCount} of ${steps.length} setup steps done.` : 'The last 30 days.') + (b.managed_usage?.limit ? ` ${num(b.managed_usage.sent)} of ${num(b.managed_usage.limit)} emails this month.` : ''),
       todo.length ? null : h('a', { class: 'btn', href: link('flows') }, icon('flow'), 'Automations'), todo.length ? null : h('a', { class: 'btn primary', href: link('campaigns') }, icon('send'), 'New campaign')),
     todo.length ? h('section', { class: 'next', 'aria-label': 'What to do next' },
-      h('span', { class: 'eyebrow' }, `Next: step ${steps.indexOf(todo[0]) + 1} of ${steps.length}`),
+      h('span', { class: 'eyebrow' }, `Level ${steps.indexOf(todo[0]) + 1} of ${steps.length}`),
       h('h2', {}, todo[0].title), h('p', {}, todo[0].why),
       h('a', { class: 'btn primary big', href: link(todo[0].to) }, todo[0].cta),
       h('div', { class: 'progress', role: 'progressbar', 'aria-label': 'Setup progress', 'aria-valuemin': '0', 'aria-valuemax': String(steps.length), 'aria-valuenow': String(doneCount) }, h('span', { style: { width: Math.round((100 * doneCount) / steps.length) + '%' } }))) : null,
