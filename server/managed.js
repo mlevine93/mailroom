@@ -118,16 +118,17 @@ export function managedBlock(app, brand, cfg) {
 }
 
 // One brand's bounces and spam reports would hurt every brand on the shared address, so a brand whose mail is being
-// rejected or reported is held until the install's owner looks. Counted over the last 30 days, once there is enough mail to judge.
+// rejected or reported is held until the install's owner looks. Confirmation and test emails are left out: strangers can
+// trigger those by typing made-up addresses into a public form, and that must not pause the brand. Counted over the last 30 days, once there is enough mail to judge.
 export const SHARED_HEALTH = { minSent: 50, bounceRate: 0.05, complaintRate: 0.003 };
 // The owner's "resume" starts the count again from that moment (cfg.cleared_at). Reports are counted against the
 // emails they are about, so a late report on mail sent before the resume does not count again.
 export function sharedHealth(app, brandId, cfg = {}) {
   const since = Math.max(app.now() - 30 * 86400e3, Number(cfg.cleared_at) || 0);
-  const sent = app.db.get(`SELECT COUNT(*) AS n FROM messages WHERE brand_id = ? AND provider = 'managed' AND status = 'sent' AND sent_at >= ?`, brandId, since).n;
+  const sent = app.db.get(`SELECT COUNT(*) AS n FROM messages WHERE brand_id = ? AND provider = 'managed' AND status = 'sent' AND kind NOT IN ('confirm', 'test') AND sent_at >= ?`, brandId, since).n;
   if (sent < SHARED_HEALTH.minSent) return null;
   const ev = app.db.get(`SELECT SUM(e.type = 'bounce') AS b, SUM(e.type = 'complaint') AS c FROM message_events e JOIN messages m ON m.id = e.message_id
-    WHERE m.brand_id = ? AND m.provider = 'managed' AND m.status = 'sent' AND m.sent_at >= ?`, brandId, since);
+    WHERE m.brand_id = ? AND m.provider = 'managed' AND m.status = 'sent' AND m.kind NOT IN ('confirm', 'test') AND m.sent_at >= ?`, brandId, since);
   const b = Number(ev.b) || 0; const c = Number(ev.c) || 0;
   if (b / sent > SHARED_HEALTH.bounceRate) return `Sending is paused: ${b} of your last ${sent} emails bounced. Remove old or mistyped addresses, then contact support to resume.`;
   if (c / sent > SHARED_HEALTH.complaintRate) return `Sending is paused: ${c} people marked your emails as spam. Contact support to resume.`;

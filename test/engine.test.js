@@ -10,7 +10,7 @@ import { tickSender } from '../server/sender.js';
 import { renderTags, buildEmail, applyTracking, contextFor, markdown } from '../server/render.js';
 import { evaluate, matchProfiles } from '../server/rules.js';
 import { importPeople, parseCsv, toCsv } from '../server/csv.js';
-import { sendSmtp, buildMime } from '../server/providers/smtp.js';
+import { sendSmtp, buildMime, badMailbox } from '../server/providers/smtp.js';
 
 const HOUR = 3600e3;
 const DAY = 86400e3;
@@ -333,4 +333,34 @@ test('a campaign can go to hand-picked people and to everyone who joined recentl
   assert.deepEqual(names({ people: [stranger.id] }), []);
   assert.equal(cleanAudience({ joined_days: 9999 }).joined_days, 0);
   assert.equal(cleanAudience({ people: Array.from({ length: 900 }, (_, i) => i + 1) }).people.length, 500);
+});
+
+test('a mail server refusing the recipient: a missing mailbox is a hard bounce, a policy or spam block is not', async () => {
+  assert.equal(badMailbox(550, '550 5.1.1 <a@x.co>: Recipient address rejected: User unknown'), true);
+  assert.equal(badMailbox(550, '550 5.7.1 Message rejected as spam'), false);
+  assert.equal(badMailbox(550, '550 No such user here'), true);
+  assert.equal(badMailbox(552, '552 Mailbox full'), false);
+  assert.equal(badMailbox(550, '550 5.1.8 Bad sender address domain'), false);
+  assert.equal(badMailbox(450, '450 4.1.1 try later'), false);
+  const server = net.createServer((sock) => {
+    let buf = '';
+    sock.on('error', () => {});
+    sock.write('220 test ESMTP\r\n');
+    sock.on('data', (d) => {
+      buf += d.toString();
+      for (let i; (i = buf.indexOf('\r\n')) >= 0;) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (/^EHLO/.test(line)) sock.write('250 OK\r\n');
+        else if (/^RCPT TO:<dead@/.test(line)) sock.write('550 5.1.1 <dead@x.co>: Recipient address rejected: User unknown\r\n');
+        else if (/^QUIT/.test(line)) sock.end('221 bye\r\n');
+        else sock.write('250 ok\r\n');
+      }
+    });
+  });
+  const port = await new Promise((res) => server.listen(0, '127.0.0.1', () => res(server.address().port)));
+  try {
+    const err = await sendSmtp({ allowPrivate: true, host: '127.0.0.1', port, secure: 'none' }, { from: 'hi@acme.test', to: 'dead@x.co', subject: 's', html: 'h', text: 't' }).catch((e) => e);
+    assert.equal(err.permanent, true);
+    assert.equal(err.badAddress, true);
+  } finally { server.close(); }
 });

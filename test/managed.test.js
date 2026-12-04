@@ -293,13 +293,28 @@ test('going live on the shared address needs somewhere for replies to go', async
   } finally { await t.close(); }
 });
 
+test('bouncing confirmation emails from made-up sign-ups do not pause a shared brand', async () => {
+  const t = await setup({ shared: 'send.oye.test' });
+  try {
+    const b = await newBrand(t, 'Target');
+    t.app.db.run('UPDATE brands SET live = 1 WHERE id = ?', b.id);
+    for (let i = 0; i < 60; i++) {
+      const id = t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'confirm', ?, 'sent', 'managed', ?, ?, ?, ?)`, b.id, `fake${i}@x.test`, t.now(), t.now(), t.now(), 'fk' + i);
+      t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?, ?, 'bounce', ?)`, id, b.id, t.now());
+    }
+    queueFor(t, b.id, 'real@x.test');
+    await tickSender(t.app);
+    assert.deepEqual(t.fake.emails.map((e) => [].concat(e.to)[0]), ['real@x.test']);
+  } finally { await t.close(); }
+});
+
 test('too many bounces pause one shared brand only; the owner can resume it', async () => {
   const t = await setup({ shared: 'send.oye.test' });
   try {
     const bad = await newBrand(t, 'Bad'); const good = await newBrand(t, 'Good');
     t.app.db.run('UPDATE brands SET live = 1 WHERE id IN (?, ?)', bad.id, good.id);
     for (let i = 0; i < 60; i++) {
-      const id = t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'confirm', ?, 'sent', 'managed', ?, ?, ?, ?)`, bad.id, `old${i}@x.test`, t.now(), t.now(), t.now(), 'tok' + i);
+      const id = t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'campaign', ?, 'sent', 'managed', ?, ?, ?, ?)`, bad.id, `old${i}@x.test`, t.now(), t.now(), t.now(), 'tok' + i);
       if (i < 6) t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?, ?, 'bounce', ?)`, id, bad.id, t.now());
     }
     queueFor(t, bad.id, 'new@x.test'); queueFor(t, good.id, 'new@y.test');
@@ -318,7 +333,7 @@ test('too many bounces pause one shared brand only; the owner can resume it', as
     assert.equal(t.fake.emails.length, 2);
     // A late report on mail sent before the resume does not pause it again.
     t.advance(60e3);
-    for (let i = 0; i < 60; i++) t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'confirm', ?, 'sent', 'managed', ?, ?, ?, ?)`, bad.id, `new${i}@x.test`, t.now(), t.now(), t.now(), 'post' + i);
+    for (let i = 0; i < 60; i++) t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'campaign', ?, 'sent', 'managed', ?, ?, ?, ?)`, bad.id, `new${i}@x.test`, t.now(), t.now(), t.now(), 'post' + i);
     const oldMsg = t.app.db.get(`SELECT id FROM messages WHERE brand_id = ? AND to_email = 'old10@x.test'`, bad.id).id;
     t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?, ?, 'complaint', ?)`, oldMsg, bad.id, t.now());
     t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?, ?, 'complaint', ?)`, t.app.db.get(`SELECT id FROM messages WHERE to_email = 'old11@x.test'`).id, bad.id, t.now());
@@ -413,7 +428,7 @@ test('a paused brand cannot switch away and back to clear its pause; settings sa
   try {
     const x = await newBrand(t, 'Escape');
     for (let i = 0; i < 60; i++) {
-      const id = t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'confirm', ?, 'sent', 'managed', ?, ?, ?, ?)`, x.id, `o${i}@x.test`, t.now(), t.now(), t.now(), 'te' + i);
+      const id = t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'campaign', ?, 'sent', 'managed', ?, ?, ?, ?)`, x.id, `o${i}@x.test`, t.now(), t.now(), t.now(), 'te' + i);
       if (i < 6) t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?, ?, 'bounce', ?)`, id, x.id, t.now());
     }
     assert.match((await t.call('GET', `/api/admin/b/${x.id}/managed-domain`)).body.paused, /bounced/);
@@ -456,7 +471,7 @@ test('a brand that just crossed the line cannot switch away before any send noti
   try {
     const x = await newBrand(t, 'Fresh');
     for (let i = 0; i < 60; i++) {
-      const id = t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'confirm', ?, 'sent', 'managed', ?, ?, ?, ?)`, x.id, `f${i}@x.test`, t.now(), t.now(), t.now(), 'fr' + i);
+      const id = t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, sent_at, send_after, created_at, token) VALUES(?, 'campaign', ?, 'sent', 'managed', ?, ?, ?, ?)`, x.id, `f${i}@x.test`, t.now(), t.now(), t.now(), 'fr' + i);
       if (i < 6) t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?, ?, 'bounce', ?)`, id, x.id, t.now());
     }
     assert.equal((await t.call('POST', `/api/admin/b/${x.id}/managed-domain`, { address: 'hi@mail.fresh.test' })).status, 400);
@@ -469,7 +484,7 @@ test('the same report delivered twice (a retry after a restart) is counted once'
   const t = await setup({ shared: 'send.oye.test' });
   try {
     const x = await newBrand(t, 'Twice');
-    t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, provider_id, sent_at, send_after, created_at, token) VALUES(?, 'confirm', 'q@x.test', 'sent', 'managed', 'em_twice', ?, ?, ?, 'tw1')`, x.id, t.now(), t.now(), t.now());
+    t.app.db.insert(`INSERT INTO messages(brand_id, kind, to_email, status, provider, provider_id, sent_at, send_after, created_at, token) VALUES(?, 'campaign', 'q@x.test', 'sent', 'managed', 'em_twice', ?, ?, ?, 'tw1')`, x.id, t.now(), t.now(), t.now());
     const payload = { type: 'email.complained', data: { email_id: 'em_twice' } };
     await t.hook(payload, { id: 'svix_a' });
     t.app._svixSeen.clear();
@@ -485,7 +500,7 @@ test('erasing a person keeps the count and the bounce figures, but not their add
     t.app.db.run('UPDATE brands SET live = 1 WHERE id = ?', x.id);
     const p = upsertProfile(t.app, x.id, { email: 'bye@x.test' }, { consent: true, source: 'test' }).profile;
     for (let i = 0; i < 60; i++) {
-      const id = t.app.db.insert(`INSERT INTO messages(brand_id, profile_id, kind, to_email, subject, status, provider, sent_at, send_after, created_at, token) VALUES(?, ?, 'confirm', 'bye@x.test', 'Hi', 'sent', 'managed', ?, ?, ?, ?)`, x.id, p.id, t.now(), t.now(), t.now(), 'er' + i);
+      const id = t.app.db.insert(`INSERT INTO messages(brand_id, profile_id, kind, to_email, subject, status, provider, sent_at, send_after, created_at, token) VALUES(?, ?, 'campaign', 'bye@x.test', 'Hi', 'sent', 'managed', ?, ?, ?, ?)`, x.id, p.id, t.now(), t.now(), t.now(), 'er' + i);
       if (i < 6) t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?, ?, 'bounce', ?)`, id, x.id, t.now());
       if (i === 7) t.app.db.run(`INSERT INTO message_events(message_id, brand_id, type, url, ts) VALUES(?, ?, 'click', 'https://shop.test/?e=bye@x.test', ?)`, id, x.id, t.now());
     }

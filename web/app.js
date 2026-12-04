@@ -19,7 +19,7 @@ const PAGES = {
 
 const COLORS = ['#1f4fd8', '#0f7a4a', '#b4521a', '#7a3fc4', '#b42362', '#0c7c8a', '#5b6472'];
 export const brandColor = (b) => b.theme?.primary && b.theme.primary !== '#1f6feb' ? b.theme.primary : COLORS[b.id % COLORS.length];
-export const avatar = (b) => h('span', { class: 'avatar', style: { background: brandColor(b) } }, (b.name || '?').trim()[0]?.toUpperCase() || '?');
+export const avatar = (b) => h('span', { class: 'avatar', 'aria-hidden': 'true', style: { background: brandColor(b) } }, (b.name || '?').trim()[0]?.toUpperCase() || '?');
 
 export async function loadBrands() {
   const d = await api('GET', '/api/admin/brands');
@@ -95,11 +95,14 @@ function landed() {
   document.getElementById('main')?.focus({ preventScroll: true });
 }
 async function route() {
-  if (location.hash !== current && isDirty() && !confirm('You have changes that are not saved. Leave without saving?')) { history.replaceState(null, '', current); return; }
+  const dirtyDialog = [...document.querySelectorAll('.scrim')].some((m) => m._dirty?.());
+  if (location.hash !== current && (isDirty() || dirtyDialog) && !confirm('You have changes that are not saved. Leave without saving?')) { history.replaceState(null, '', current); return; }
   const moved = location.hash !== shown;
   current = location.hash;
   setDirty(null);
   document.querySelectorAll('.menu').forEach((m) => m.remove());
+  // Going Back with a dialog open closes the dialog, so it does not sit over the next page.
+  if (location.hash !== shown) [...document.querySelectorAll('.scrim')].reverse().forEach((m) => (m._close ? m._close() : m.remove()));
   const mine = ++seq;
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   try {

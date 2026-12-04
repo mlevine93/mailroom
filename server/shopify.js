@@ -265,7 +265,24 @@ export function applyWebhook(app, brandId, topic, p) {
     return 'order';
   }
   if (topic === 'checkouts/create' || topic === 'checkouts/update') {
-    if (p.completed_at) return 'completed';
+    if (p.completed_at) {
+      // Paid. The order itself may arrive late (Shopify retries for two days), so the reminder stops here as well.
+      const tok = String(p.token || p.id || '');
+      // Remembered, so a start or update for this checkout that arrives late does not begin a reminder after payment.
+      if (tok) app.db.run('INSERT OR IGNORE INTO shopify_seen(id, ts) VALUES(?,?)', `${brandId}:paid:${tok}`, app.now());
+      const started = tok && app.db.get(`SELECT profile_id, ts FROM events WHERE brand_id = ? AND dedupe_key = ?`, brandId, 'shopify:checkout:' + tok);
+      if (started) {
+        // A run that already queued its last email counts as done while that email waits in the outbox, so those are stopped too.
+        // Only the reminder this checkout started (it begins when the checkout is first seen), not one for a later cart.
+        const runs = app.db.all(`SELECT id, status FROM flow_runs WHERE status IN ('active', 'done') AND brand_id = ? AND profile_id = ? AND started_at BETWEEN ? AND ?
+          AND flow_id IN (SELECT id FROM flows WHERE brand_id = ? AND exit_event = 'Placed Order')`, brandId, started.profile_id, started.ts - 60e3, started.ts + 10 * 60e3, brandId);
+        for (const r of runs) {
+          if (r.status === 'active') app.db.run(`UPDATE flow_runs SET status = 'exited', finished_at = ?, next_at = NULL, exit_reason = 'checked out' WHERE id = ?`, app.now(), r.id);
+          app.db.run(`UPDATE messages SET status = 'skipped', reason = 'checked out' WHERE run_id = ? AND status = 'queued'`, r.id);
+        }
+      }
+      return 'completed';
+    }
     const c = p.customer || {};
     const email = p.email || c.email;
     // The shipping name may be a gift's recipient, so it is used only for someone we have no name for yet.
@@ -285,7 +302,8 @@ export function applyWebhook(app, brandId, topic, p) {
     const began = Date.parse(p.created_at);
     // The order may carry a different email than the checkout, so its token is matched across the whole brand.
     if (app.db.get(`SELECT 1 AS x FROM events WHERE brand_id = ? AND name = 'Placed Order' AND json_extract(props, '$.checkout_token') = ?`, brandId, token)
-      || app.db.get(`SELECT 1 AS x FROM events WHERE brand_id = ? AND profile_id = ? AND name = 'Placed Order' AND ts >= ?`, brandId, prof.id, Number.isFinite(began) ? began : app.now() - 3600e3)) return 'already ordered';
+      || app.db.get(`SELECT 1 AS x FROM events WHERE brand_id = ? AND profile_id = ? AND name = 'Placed Order' AND ts >= ?`, brandId, prof.id, Number.isFinite(began) ? began : app.now() - 3600e3)
+      || app.db.get('SELECT 1 AS x FROM shopify_seen WHERE id = ?', `${brandId}:paid:${token}`)) return 'already ordered';
     // One "Started Checkout" per checkout, whenever it first has an email (often an update, not the create).
     const key = 'shopify:checkout:' + token;
     const shop = row(app, brandId)?.shop || '';
@@ -387,7 +405,7 @@ export async function backfill(app, brandId) {
           if (prof) { addToList(app, brandId, listId, prof.id, { source: 'Shopify', trigger: false }); done++; }
         }
         cursor = conn.pageInfo?.endCursor || cursor;
-        setSync(app, brandId, { done, cursor });
+        setSync(app, brandId, { done, cursor, error: '' });
         return true;
       });
       if (!kept) return;
@@ -395,7 +413,8 @@ export async function backfill(app, brandId) {
     }
     if (mine()) setSync(app, brandId, { running: false, finished_at: app.now(), cursor: null, error: '' });
   } catch (e) {
-    if (mine()) setSync(app, brandId, { running: false, error: String(e.message || e).slice(0, 300) });
+    // Left running from the saved place: the hourly check tries again, so a hiccup at Shopify does not stop the import for good.
+    if (mine()) setSync(app, brandId, { error: String(e.message || e).slice(0, 300) });
     app.log('shopify backfill failed', brandId, e.message);
   } finally { app._shopifyBusy.delete(key); }
 }
@@ -551,9 +570,13 @@ export function shopifyRoutes(r, app, { sendHtml }) {
     // A connection waiting to be renewed still hears updates (the signature proved them); only a removed app is ignored.
     if (cur.status !== 'connected' && cur.status !== 'error') return { ok: true, ignored: true };
     const topic = String(req.headers['x-shopify-topic'] || '');
-    const id = String(req.headers['x-shopify-webhook-id'] || '');
+    // Shopify always sends an id. The signature covers only the body, so a copied body is also caught by its own fingerprint,
+    // whatever id a replay claims.
+    const id = String(req.headers['x-shopify-webhook-id'] || '') || fail(400, 'Missing webhook id.');
+    const bodyKey = `${brand.id}:body:${crypto.createHash('sha256').update(body.__raw || Buffer.alloc(0)).digest('hex')}`;
     return db.tx(() => {
-      if (id && Number(db.run('INSERT OR IGNORE INTO shopify_seen(id, ts) VALUES(?,?)', `${brand.id}:${id}`, app.now()).changes) === 0) return { ok: true, repeat: true };
+      const seen = (k) => Number(db.run('INSERT OR IGNORE INTO shopify_seen(id, ts) VALUES(?,?)', k, app.now()).changes) === 0;
+      if (seen(`${brand.id}:${id}`) | seen(bodyKey)) return { ok: true, repeat: true };
       const did = applyWebhook(app, brand.id, topic, body);
       db.run('UPDATE shopify_stores SET last_event_at = ? WHERE brand_id = ?', app.now(), brand.id);
       return { ok: true, did };

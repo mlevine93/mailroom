@@ -346,10 +346,10 @@ export function rulesBuilder(rules, { lists = [], eventNames = [], allowEvent = 
     }, { 'aria-label': 'Condition type' });
     let parts;
     if (c.type === 'list') {
-      parts = [select([['in', 'is on'], ['not_in', 'is not on']], c.op, (v) => { c.op = v; changed(); }), select(lists.map((l) => [l.id, l.name]), c.list_id, (v) => { c.list_id = Number(v); changed(); }, { 'aria-label': 'List' })];
+      parts = [select([['in', 'is on'], ['not_in', 'is not on']], c.op, (v) => { c.op = v; changed(); }, { 'aria-label': 'On or not on' }), select(lists.map((l) => [l.id, l.name]), c.list_id, (v) => { c.list_id = Number(v); changed(); }, { 'aria-label': 'List' })];
     } else if (c.type === 'event') {
       parts = [input(c.name, (v) => { c.name = v; changed(); }, { placeholder: 'Event name', list: dl, 'aria-label': 'Event name' }),
-        select([['at_least', 'at least'], ['at_most', 'at most'], ['never', 'never']], c.op, (v) => { c.op = v; redraw(); }),
+        select([['at_least', 'at least'], ['at_most', 'at most'], ['never', 'never']], c.op, (v) => { c.op = v; redraw(); }, { 'aria-label': 'How many times' }),
         c.op === 'never' ? null : [input(c.count, (v) => { c.count = Number(v) || 0; changed(); }, { type: 'number', min: 0, 'aria-label': 'Times' }), 'times'],
         'in the last', input(c.days, (v) => { c.days = Number(v) || 0; changed(); }, { type: 'number', min: 0, 'aria-label': 'Days' }), 'days (0 = ever)'];
     } else {
@@ -359,7 +359,7 @@ export function rulesBuilder(rules, { lists = [], eventNames = [], allowEvent = 
         kind === 'props' || kind === 'event' ? input(f.slice(kind.length + 1), (v) => { c.field = `${kind}.${v.trim()}`; changed(); }, { placeholder: 'name of the detail', 'aria-label': 'Detail name' }) : null,
         select(OPS, c.op || 'eq', (v) => { c.op = v; redraw(); }, { 'aria-label': 'Comparison' }),
         ['set', 'unset'].includes(c.op) ? null
-          : kind === 'status' && ['eq', 'neq'].includes(c.op) ? select([['subscribed', 'Subscribed'], ['none', 'No consent yet'], ['unsubscribed', 'Unsubscribed'], ['bounced', 'Bounced'], ['complained', 'Reported spam']], c.value || 'subscribed', (v) => { c.value = v; changed(); })
+          : kind === 'status' && ['eq', 'neq'].includes(c.op) ? select([['subscribed', 'Subscribed'], ['none', 'No consent yet'], ['unsubscribed', 'Unsubscribed'], ['bounced', 'Bounced'], ['complained', 'Reported spam']], c.value || 'subscribed', (v) => { c.value = v; changed(); }, { 'aria-label': 'Status' })
             : input(c.value, (v) => { c.value = v; changed(); }, { 'aria-label': 'Value', ...(/days/.test(c.op) ? { type: 'number', min: 0 } : {}) })];
       if (kind === 'status' && ['eq', 'neq'].includes(c.op) && !c.value) c.value = 'subscribed';
     }

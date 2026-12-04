@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.5.5 (2026-12-04)
+
+Fixes from a full audit (security, sending, data, ease of use). Nothing here changes what a subscriber sees in a normal email.
+
+**Who gets email**
+- An automation that started for someone while the brand was in test mode ends when the brand goes live. Before, step 2 of a welcome series could reach a real person whose step 1 was only a test copy.
+- "Order and account" automations can no longer start from a list sign-up or a shopping event such as Started Checkout. Those emails skip the unsubscribe link, so they are for things a customer did, never marketing. An older automation set up that way is treated as marketing.
+- A plain mail server (SMTP) that says a mailbox does not exist now marks that address bounced, and it is never tried again. Spam and policy refusals do not.
+- One-click unsubscribes sent by Gmail and Yahoo are no longer turned away after 60 a minute.
+- A paid Shopify checkout stops its cart reminder, even when the order itself arrives late, and a late update for a paid checkout does not start one.
+- An email campaign can't be approved for real when no sending service is connected (before, it stayed "sending" forever).
+- Mail held while an automation was paused, and due more than a day before it was turned back on, is dropped instead of all going out at once.
+
+**Security**
+- A public sign-up form can no longer rename someone already on the list.
+- New forms ask people to confirm by email unless the owner turns that off, including forms brought in by brand import.
+- Confirmation and test emails no longer count toward the bounce rate that pauses included sending, so made-up sign-ups can't get a brand paused.
+- Shopify updates must carry their id, and a copied update is refused as a repeat whatever id it claims.
+- The error log no longer records the link from a confirmation email, and failed sign-ins are logged without the email address.
+
+**Data and running the app**
+- Shopify customers are found by an index instead of reading every person: about 41 ms each at 45,000 people before, a direct lookup now.
+- A Shopify import that fails part-way carries on from where it stopped at the next hourly check.
+- If the secret key can't unlock the saved sending keys, the app says so at start and the health check reports it.
+- The health check now really answers 503 when something is wrong. Before, it always answered 200.
+- Deleting a brand also removes its history, and invitations stop listing it.
+
+**Screens**
+- Import on a phone: the column step fits the screen and the Import button can be reached. Column choosers stay readable on a computer too.
+- Saving Resend without an API key is refused instead of marking that setup step done.
+- Turning on an automation for an event that has never been recorded (such as Started Checkout before Shopify is connected) says so, with a link.
+- A practice campaign's page says "Test run done", not "Sent". The Outbox says "Sent by", and names sign-up confirmations.
+- Error messages clear once something works, and the same one does not stack. Back with a dialog open closes the dialog. Escape on the import dialog asks before dropping your column choices.
+- Screen reader labels on the segment rule choosers; the brand letter is no longer read before its name.
+- The Shopify tab warns when this copy runs on your own computer, and Go live is switched off there.
+
 ## 0.5.4 (2026-12-04)
 
 - An automation stops the moment its "stops when" event arrives (for example "Placed Order" on a cart reminder), and anything it had waiting is skipped. Before, it stopped at its next step, so a person who had just ordered showed as still in the reminder for up to an hour. No email was sent either way.

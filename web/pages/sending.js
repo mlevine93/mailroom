@@ -73,7 +73,7 @@ export async function campaignPage(id) {
     if (!sms) api('POST', B('/render'), { content: c }).then((r) => { frame.srcdoc = r.html; }).catch(() => {});
     else api('POST', B('/sms-preview'), { body: c.sms_body }).then((r) => { frame.firstChild.textContent = r.text; }).catch(() => {});
     if (['scheduled', 'sending'].includes(c.status)) setTimeout(() => { if (location.hash.endsWith(`/campaigns/${id}`)) rerender(); }, 6000);
-    return h('div', { class: 'stack' }, h('div', {}, back, pagehead(c.name, sms ? 'Text message campaign' : c.subject, pill(c.status),
+    return h('div', { class: 'stack' }, h('div', {}, back, pagehead(c.name, sms ? 'Text message campaign' : c.subject, pill(c.status, c.status === 'sent' && !s.sent && s.dry ? 'Test run done' : null),
       ['scheduled', 'sending'].includes(c.status) ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox(c.status === 'sending' ? 'Stop this campaign?' : 'Cancel the approval?', c.status === 'sending' ? `Messages that already went out stay sent. The ${num(s.queued)} still waiting are cancelled.` : 'It goes back to a draft you can edit.', { label: 'Yes, stop it', danger: true })) { await api('POST', B(`/campaigns/${id}/cancel`), {}); rerender(); } }) }, c.status === 'sending' ? 'Stop sending' : 'Cancel approval') : null,
       c.status === 'sent' && !s.sent && s.dry ? h('button', { class: 'btn primary', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/duplicate`), {}); toast(b.live ? 'Here is a fresh copy. Review and approve it to send for real.' : 'Here is a fresh copy. Take the brand live in Settings, then review and approve it.'); go(`/b/${b.id}/campaigns/${r.id}`); }) }, 'Send this for real…') : null,
       h('button', { class: 'btn', onclick: act(async () => { const r = await api('POST', B(`/campaigns/${id}/duplicate`), {}); go(`/b/${b.id}/campaigns/${r.id}`); }) }, 'Duplicate'),
@@ -373,7 +373,12 @@ export async function flowPage(id) {
       if (r.problems.length) throw new Error(r.problems[0]);
       const ok = await confirmBox('Turn this automation on?', h('div', { class: 'stack' },
         h('p', {}, b.live ? `${b.name} is live, so from now on this sends real messages on its own, to everyone who triggers it.` : `${b.name} is in test mode. The automation runs for real people, but each message is written to the Outbox instead of being sent.`),
-        h('p', { class: 'muted' }, 'People already on the list or who triggered the event earlier are not pulled in. It starts with the next one.')), { label: 'Turn on', go: true });
+        h('p', { class: 'muted' }, 'People already on the list or who triggered the event earlier are not pulled in. It starts with the next one.'),
+        // An event nobody has sent yet usually means the shop is not connected, and the automation would wait forever.
+        v.trigger.type === 'event' && v.trigger.event && !eventNames.includes(v.trigger.event)
+          ? h('p', { class: 'note' }, `"${v.trigger.event}" has never been recorded for ${b.name}, so nothing will start this yet. `,
+            /checkout|order/i.test(v.trigger.event) ? h('a', { href: `#/b/${b.id}/settings/shopify` }, 'Connect your Shopify store') : 'Check that your website or shop sends this event.', '.')
+          : null), { label: 'Turn on', go: true });
       if (!ok) return;
     }
     await api('POST', B(`/flows/${id}/status`), { status });

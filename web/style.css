@@ -91,8 +91,8 @@ ul.plain { list-style: none; margin: 0; padding: 0; } .checklist li { display: f
 .timeline .ic { width: 22px; height: 22px; border-radius: 50%; background: var(--sunk); display: grid; place-items: center; font-size: 11px; color: var(--ink-2); margin-top: 1px; } .timeline time { color: var(--ink-3); font-size: 12.5px; white-space: nowrap; }
 
 /* modal + toast */
-.scrim { position: fixed; inset: 0; background: rgba(22, 24, 28, .45); display: grid; place-items: start center; padding: 6vh 16px; overflow-y: auto; z-index: 50; }
-.modal { background: var(--surface); border-radius: 18px; box-shadow: 0 24px 70px rgba(0, 0, 0, .28); width: min(580px, 100%); padding: 28px; } .modal.wide { width: min(900px, 100%); } .modal.full { width: min(1280px, 100%); }
+.scrim { position: fixed; inset: 0; background: rgba(22, 24, 28, .45); display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-items: start; padding: 6vh 16px; overflow-y: auto; z-index: 50; }
+.modal { background: var(--surface); border-radius: 18px; box-shadow: 0 24px 70px rgba(0, 0, 0, .28); width: min(580px, 100%); min-width: 0; padding: 28px; } .modal.wide { width: min(900px, 100%); } .modal.full { width: min(1280px, 100%); }
 .modal > header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; } .modal > header h2 { flex: 1; font-size: 23px; font-weight: 800; } .modal > footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 80; }
 .toast { background: var(--ink); color: #fff; padding: 12px 16px; border-radius: 12px; box-shadow: var(--shadow); max-width: 400px; font-size: 15px; font-weight: 600; } .toast.bad { background: var(--bad); }
@@ -275,3 +275,10 @@ details.allsteps[open] > summary { margin-bottom: 12px; }
   /* list rows (a person's automations, etc.): the name keeps its width and the tags wrap under it */
   .main li.row { flex-wrap: wrap; } .main li.row > .grow { flex: 1 1 140px; min-width: 0; }
 }
+
+/* Column matching on import: each column keeps a readable chooser, and the table scrolls inside its own box. */
+.import-map th select { min-width: 150px; display: block; margin-top: 6px; }
+.import-map th { vertical-align: top; white-space: nowrap; }
+@media (max-width: 600px) { .modal { padding: 20px 16px; } }
+/* On a phone the automation name gets the whole row instead of shrinking beside the buttons. */
+@media (max-width: 600px) { .pagehead { flex-wrap: wrap; } .pagehead > .grow { flex-basis: 100%; } }

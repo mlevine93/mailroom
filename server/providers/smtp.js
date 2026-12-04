@@ -87,6 +87,15 @@ const open = (cfg, host, port) => new Promise((resolve, reject) => {
   sock.setTimeout(30000, () => sock.destroy(new Error('The mail server took too long to answer.')));
 });
 
+// A refusal that means the mailbox does not exist, so the address should never be tried again (a hard bounce).
+// The enhanced status code decides when there is one: 5.1.x is about the address, while 5.7.x (policy, spam) is not.
+export function badMailbox(code, text = '') {
+  const enh = /\b([245])\.(\d{1,3})\.(\d{1,3})\b/.exec(String(text));
+  // 5.1.7 and 5.1.8 are about the sender's address, not the recipient's.
+  if (enh) return enh[1] === '5' && enh[2] === '1' && !['7', '8'].includes(enh[3]);
+  return code === 550 || code === 551 || code === 553;
+}
+
 export async function sendSmtp(cfg, mail) {
   const host = String(cfg.host || '').trim();
   const port = Number(cfg.port) || (cfg.secure === 'tls' ? 465 : 587);
@@ -98,6 +107,7 @@ export async function sendSmtp(cfg, mail) {
     if (!codes.includes(r.code)) {
       const err = new Error(`Mail server refused ${what}: ${r.text.slice(0, 300)}`);
       err.permanent = r.code >= 500;
+      err.smtpCode = r.code; err.smtpText = r.text;
       throw err;
     }
     return r;
@@ -132,7 +142,8 @@ export async function sendSmtp(cfg, mail) {
     }
     const { messageId, data } = buildMime(mail);
     await cmd(`MAIL FROM:<${addressOf(clean(mail.from))}>`, [250], 'the sender');
-    await cmd(`RCPT TO:<${addressOf(clean(mail.to))}>`, [250, 251], 'the recipient');
+    // A 550-553 to RCPT means the mailbox does not exist or will never take mail: the caller treats it like a bounce.
+    await cmd(`RCPT TO:<${addressOf(clean(mail.to))}>`, [250, 251], 'the recipient').catch((e) => { if (badMailbox(e.smtpCode, e.smtpText)) e.badAddress = true; throw e; });
     await cmd('DATA', [354], 'the message');
     // Lines that start with a dot must be doubled; the base64 body never does, headers might.
     sock.write(data.replace(/\r\n\./g, '\r\n..') + '\r\n.\r\n');

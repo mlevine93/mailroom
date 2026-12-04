@@ -187,6 +187,10 @@ export const MIGRATIONS = [
   CREATE UNIQUE INDEX shopify_stores_shop ON shopify_stores(shop);
   CREATE TABLE shopify_seen(id TEXT PRIMARY KEY, ts INTEGER NOT NULL);
   `,
+  `
+  CREATE INDEX profiles_shopify_customer ON profiles(brand_id, json_extract(props, '$.shopify_customer_id'));
+  ALTER TABLE flows ADD COLUMN resumed_at INTEGER;
+  `,
 ];
 
 export function openDb(file = ':memory:') {

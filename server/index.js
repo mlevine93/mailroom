@@ -18,6 +18,9 @@ import { tickBackup, lastBackupAt } from './backup.js';
 import { managedConfig } from './managed.js';
 import { shopifyRoutes, tickShopify } from './shopify.js';
 
+// Sign-in problems are logged by a short fingerprint of the address, so the log holds no email addresses.
+const logId = (email) => (email ? 'account ' + sha(email).slice(0, 10) : 'no address');
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SESSION_MS = 30 * 86400e3;
 const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return ''; } })();
@@ -78,6 +81,15 @@ export function createApp(cfg, overrides = {}) {
     log: overrides.log || ((...a) => console.log(new Date().toISOString(), ...a)),
   };
   const { db } = app;
+  // A wrong APP_SECRET (or a secret.key from another copy) cannot unlock the saved sending keys, and they would quietly
+  // read as empty. Say so loudly at start, and in the health check, instead of failing sends one by one.
+  try {
+    const sealed = db.all(`SELECT provider_config AS v FROM brands WHERE provider_config != '' UNION ALL SELECT sms_config FROM brands WHERE sms_config != '' UNION ALL SELECT config FROM shopify_stores WHERE config != ''`);
+    if (sealed.some((x) => !app.secrets.opens(x.v))) {
+      app.keyMismatch = true;
+      app.log('WARNING: the secret key cannot unlock the saved sending keys. Restore the secret.key (or APP_SECRET) that belongs with this database.');
+    }
+  } catch { /* a brand-new database has nothing to check */ }
   const limiter = createLimiter();
   const router = createRouter();
   const secure = cfg.publicUrl.startsWith('https://');
@@ -114,7 +126,8 @@ export function createApp(cfg, overrides = {}) {
     // When the newest backup was taken (never where it is kept). A stale date here is worth an alert.
     let lastBackup = null;
     try { const at = lastBackupAt(app); lastBackup = at ? new Date(at).toISOString() : null; } catch { /* unreadable folder reads as no backup */ }
-    return { ok: !!db.get('SELECT 1 AS ok').ok && !stale, version: VERSION, worker: stale ? 'stalled' : 'ok', last_backup: lastBackup };
+    if (app.keyMismatch) res.statusCode = 503;
+    return { ok: !!db.get('SELECT 1 AS ok').ok && !stale && !app.keyMismatch, version: VERSION, worker: stale ? 'stalled' : 'ok', last_backup: lastBackup, ...(app.keyMismatch ? { keys: 'cannot be unlocked: wrong secret key' } : {}) };
   }, { public: true });
   router.get('/api/session', ({ req }) => {
     const s = session(req);
@@ -140,11 +153,11 @@ export function createApp(cfg, overrides = {}) {
   router.post('/api/login', ({ body, res }) => {
     // Wrong guesses are counted per account too, so trying from many addresses does not get more tries.
     const who = normEmail(body.email).slice(0, 254);
-    if (!limiter(`login-account:${who}`, 12, 15 * 60e3, app.now())) { app.log('sign-in locked for 15 minutes after repeated failures', who); fail(429, 'Too many tries for this account. Wait 15 minutes and try again.'); }
+    if (!limiter(`login-account:${who}`, 12, 15 * 60e3, app.now())) { app.log('sign-in locked for 15 minutes after repeated failures', logId(who)); fail(429, 'Too many tries for this account. Wait 15 minutes and try again.'); }
     const u = db.get('SELECT * FROM users WHERE email = ?', who);
     // Same work and same answer whether or not the account exists.
     const ok = verifyPassword(body.password, u?.pass_hash || 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$' + 'A'.repeat(86) + '==') && !!u;
-    if (!ok) { app.log('failed sign-in', who); fail(401, 'That email and password do not match.'); }
+    if (!ok) { app.log('failed sign-in', logId(who)); fail(401, 'That email and password do not match.'); }
     return { ok: true, csrf: startSession(res, u.id) };
   }, { public: true, limit: [10, 15 * 60e3] });
   router.post('/api/logout', ({ req, res }) => {
@@ -231,13 +244,13 @@ export function createApp(cfg, overrides = {}) {
       if (!ctx.brand || (!found.opts.public && !canSeeBrand(app, user, ctx.brand.id))) return sendJson(res, 404, { error: 'That brand does not exist.' });
     }
     const result = await found.handler(ctx);
-    if (result !== null && !res.writableEnded) sendJson(res, 200, result ?? { ok: true });
+    if (result !== null && !res.writableEnded) sendJson(res, res.statusCode || 200, result ?? { ok: true }); // a handler may set its own status (the health check's 503)
   }
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       const status = e instanceof HttpError || Number.isInteger(e.status) ? e.status : 500;
-      if (status >= 500) app.log('request failed', req.method, (() => { try { return new URL(req.url, 'http://x').pathname; } catch { return '[bad path]'; } })().replace(/\/(api\/invite|api\/v1\/forms|backup|u|t\/o|t\/c|f)\/[^/]+/, '/$1/[hidden]'), e.stack || e.message);
+      if (status >= 500) app.log('request failed', req.method, (() => { try { return new URL(req.url, 'http://x').pathname; } catch { return '[bad path]'; } })().replace(/\/(api\/invite|api\/v1\/forms|backup|u|c|t\/o|t\/c|f)\/[^/]+/, '/$1/[hidden]'), e.stack || e.message);
       if (!res.headersSent) sendJson(res, status, { error: status >= 500 ? 'Something went wrong on our side.' : e.message });
       else res.end();
     });

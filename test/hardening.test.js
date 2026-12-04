@@ -124,6 +124,21 @@ test('confirmed sign-up: nobody is subscribed or mailed a welcome until they pre
   } finally { await t.inst.stop(); }
 });
 
+test('a public form cannot rename someone already on the list, with or without confirmation', async () => {
+  const t = setup();
+  t.app.db.run(`INSERT INTO forms(brand_id, list_id, name, config, token, created_at) VALUES(?,?,?,?,?,?)`, t.brandId, t.listId, 'Single', JSON.stringify({ double_optin: false }), 'single1', 1);
+  t.app.db.run(`INSERT INTO forms(brand_id, list_id, name, config, token, created_at) VALUES(?,?,?,?,?,?)`, t.brandId, t.listId, 'Double', JSON.stringify({ double_optin: true }), 'double1', 1);
+  const { call } = await t.http();
+  try {
+    await call('POST', '/api/v1/forms/single1', { email: 'alice@x.test', first_name: 'Alice' });
+    const name = () => t.app.db.get(`SELECT first_name FROM profiles WHERE email = 'alice@x.test'`).first_name;
+    assert.equal(name(), 'Alice'); // a new person is named
+    assert.equal((await call('POST', '/api/v1/forms/double1', { email: 'alice@x.test', first_name: 'RENAMED' })).status, 200);
+    assert.equal((await call('POST', '/api/v1/forms/single1', { email: 'alice@x.test', first_name: 'Renamed <b>again</b>' })).status, 200);
+    assert.equal(name(), 'Alice');
+  } finally { await t.inst.stop(); }
+});
+
 test('a form takes a limited number of sign-ups an hour', async () => {
   const t = setup();
   t.app.db.run(`INSERT INTO forms(brand_id, list_id, name, config, token, created_at) VALUES(?,?,?,?,?,?)`, t.brandId, t.listId, 'F', '{}', 'tok2', 1);
@@ -311,4 +326,194 @@ test('stopping waits for the message being sent; old email bodies are pruned; da
     assert.equal(busy.get('SELECT COUNT(*) AS n FROM audit').n, 0);
     busy.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+const flowRow = (t, o) => t.app.db.insert(
+  `INSERT INTO flows(brand_id, name, status, kind, trigger_def, reentry, exit_event, steps, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+  t.brandId, 'F', o.status || 'live', o.kind || 'marketing', JSON.stringify(o.trigger || { type: 'list_join', list_id: t.listId }), 'once', '',
+  JSON.stringify(cleanSteps(o.steps)), t.app.now(), t.app.now());
+const mailStep = (subject) => ({ type: 'email', subject, blocks: [{ type: 'text', text: 'Hi' }] });
+
+test('a trip through an automation that began in test mode never reaches the person once the brand goes live', async () => {
+  const t = setup({ live: false });
+  flowRow(t, { steps: [mailStep('Welcome'), { type: 'delay', amount: 3, unit: 'days' }, mailStep('Day 3 promo')] });
+  addToList(t.app, t.brandId, t.listId, t.person('ann@x.test').id);
+  await t.run();
+  assert.equal(t.msgs()[0].status, 'dry');
+  t.app.db.run('UPDATE brands SET live = 1 WHERE id = ?', t.brandId);
+  t.advance(3 * 86400e3 + 60e3);
+  await t.run(); await t.run();
+  assert.equal(t.sent.length, 0);
+  assert.ok(t.msgs().slice(1).every((m) => m.status === 'skipped' && /practice run/.test(m.reason)), JSON.stringify(t.msgs().map((m) => [m.status, m.reason])));
+});
+
+test('going live ends practice trips through automations', async () => {
+  const t = setup({ live: false });
+  flowRow(t, { steps: [mailStep('Welcome'), { type: 'delay', amount: 3, unit: 'days' }, mailStep('Later')] });
+  addToList(t.app, t.brandId, t.listId, t.person('ann@x.test').id);
+  await t.run();
+  const { call, signIn } = await t.http();
+  try {
+    await signIn();
+    const r = await call('PATCH', `/api/admin/b/${t.brandId}`, { live: true });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(t.app.db.get('SELECT exit_reason FROM flow_runs').exit_reason, 'started in test mode');
+  } finally { await t.inst.stop(); }
+});
+
+test('a mail server that says the mailbox does not exist suppresses the address', async () => {
+  const t = setup({ fail: (m) => (m.to.startsWith('dead') ? Object.assign(new Error('Mail server refused the recipient: 550 no such user'), { permanent: true, badAddress: true }) : null) });
+  t.person('dead@x.test'); t.person('fine@x.test');
+  t.campaign(); await t.run(); await t.run();
+  assert.equal(t.app.db.get(`SELECT status FROM profiles WHERE email = 'dead@x.test'`).status, 'bounced');
+  assert.ok(t.app.db.get(`SELECT 1 AS x FROM suppressions WHERE email = 'dead@x.test'`));
+  t.campaign(); await t.run(); await t.run();
+  assert.deepEqual(t.sent.map((m) => m.to).sort(), ['fine@x.test', 'fine@x.test']);
+});
+
+test('order-and-account automations cannot start from a list sign-up or a shopping reminder; email approval needs a sending service once live', async () => {
+  const t = setup();
+  const join = flowRow(t, { status: 'draft', kind: 'transactional', steps: [mailStep('20% off')] });
+  const cart = flowRow(t, { status: 'draft', kind: 'transactional', trigger: { type: 'event', event: 'Started Checkout' }, steps: [mailStep('Forgot something?')] });
+  const order = flowRow(t, { status: 'draft', kind: 'transactional', trigger: { type: 'event', event: 'Placed Order' }, steps: [mailStep('Thanks for your order')] });
+  const { call, signIn } = await t.http();
+  try {
+    await signIn();
+    const go = (id) => call('POST', `/api/admin/b/${t.brandId}/flows/${id}/status`, { status: 'live' });
+    assert.match((await go(join)).body.error, /Marketing/);
+    assert.match((await go(cart)).body.error, /Marketing/);
+    assert.equal((await go(order)).status, 200);
+    t.app.db.run(`UPDATE brands SET provider = 'none' WHERE id = ?`, t.brandId);
+    t.person('a@x.test');
+    const c = t.app.db.insert(`INSERT INTO campaigns(brand_id, name, subject, blocks, audience, status, created_at, updated_at) VALUES(?, 'C', 'Hello', ?, '{"all":true}', 'draft', 1, 1)`, t.brandId, JSON.stringify([{ type: 'text', text: 'Hi' }]));
+    const r = await call('POST', `/api/admin/b/${t.brandId}/campaigns/${c}/approve`, { expected: 1, when: 'now' });
+    assert.equal(r.status, 400); assert.match(r.body.error, /sending service/);
+  } finally { await t.inst.stop(); }
+});
+
+test('one-click unsubscribes from a mailbox provider\'s shared servers are not turned away', async () => {
+  const t = setup();
+  const people = Array.from({ length: 70 }, (_, i) => t.person(`p${i}@x.test`));
+  const { base } = await t.http();
+  try {
+    const codes = [];
+    for (const p of people) codes.push((await fetch(`${base}/u/${p.token}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' })).status);
+    assert.ok(codes.every((c) => c === 200), codes.join(','));
+    assert.equal(t.app.db.get(`SELECT COUNT(*) AS n FROM profiles WHERE status = 'unsubscribed'`).n, 70);
+  } finally { await t.inst.stop(); }
+});
+
+test('mail held while an automation was paused for weeks is dropped when it comes back', async () => {
+  const t = setup();
+  const f = flowRow(t, { steps: [mailStep('Still thinking it over?')] });
+  t.app.db.run(`UPDATE flows SET status = 'paused' WHERE id = ?`, f);
+  t.app.db.run(`UPDATE flows SET status = 'live' WHERE id = ?`, f);
+  addToList(t.app, t.brandId, t.listId, t.person('ann@x.test').id);
+  tickFlows(t.app);
+  t.app.db.run(`UPDATE flows SET status = 'paused' WHERE id = ?`, f);
+  await t.run();
+  t.advance(30 * 86400e3);
+  const { call, signIn } = await t.http();
+  try {
+    await signIn();
+    assert.equal((await call('POST', `/api/admin/b/${t.brandId}/flows/${f}/status`, { status: 'live' })).status, 200);
+    await t.run();
+    assert.equal(t.sent.length, 0);
+    assert.match(t.msgs()[0].reason, /held too long/);
+  } finally { await t.inst.stop(); }
+});
+
+test('a secret key that cannot unlock the saved sending keys is reported at start and by the health check', async () => {
+  const db = openDb(':memory:');
+  const { makeSecrets } = await import('../server/crypto.js');
+  db.insert(`INSERT INTO brands(slug, name, from_email, provider, provider_config, public_key, created_at) VALUES('a','A','a@a.test','resend',?, 'pk_a', 1)`, makeSecrets('old-secret').encrypt({ api_key: 're_x' }));
+  const logs = [];
+  const cfg = { port: 0, host: '127.0.0.1', publicUrl: 'https://mail.example.test', secret: 'new-secret', isLocal: false, setupToken: 'x', tickMs: 1e9, dbFile: ':memory:' };
+  const inst = createApp(cfg, { db, log: (...a) => logs.push(a.join(' ')) });
+  assert.ok(logs.some((l) => /cannot unlock/.test(l)));
+  const { port } = await inst.start();
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.equal(r.status, 503);
+    assert.match((await r.json()).keys, /wrong secret key/);
+  } finally { await inst.stop(); }
+});
+
+test('an older "order and account" automation started by a list sign-up is still treated as marketing', async () => {
+  const t = setup();
+  flowRow(t, { kind: 'transactional', steps: [mailStep('20% off')] });
+  const off = t.person('off@x.test');
+  unsubscribe(t.app, off, 'test');
+  addToList(t.app, t.brandId, t.listId, off.id);
+  addToList(t.app, t.brandId, t.listId, t.person('on@x.test').id);
+  await t.run(); await t.run();
+  assert.deepEqual(t.sent.map((m) => m.to), ['on@x.test']);
+  assert.ok(t.sent[0].headers['List-Unsubscribe']);
+});
+
+test('practice trips saved before they were marked still end at go-live', async () => {
+  const t = setup({ live: false });
+  flowRow(t, { steps: [mailStep('Welcome'), { type: 'delay', amount: 3, unit: 'days' }, mailStep('Later')] });
+  addToList(t.app, t.brandId, t.listId, t.person('ann@x.test').id);
+  await t.run();
+  t.app.db.run(`UPDATE flow_runs SET context = json_remove(context, '$._test')`);
+  const { call, signIn } = await t.http();
+  try {
+    await signIn();
+    assert.equal((await call('PATCH', `/api/admin/b/${t.brandId}`, { live: true })).status, 200);
+    assert.equal(t.app.db.get('SELECT exit_reason FROM flow_runs').exit_reason, 'started in test mode');
+  } finally { await t.inst.stop(); }
+});
+
+test('a saved setting that holds nothing, sealed with the right key, raises no key warning', () => {
+  const db = openDb(':memory:');
+  const cfg = { port: 0, host: '127.0.0.1', publicUrl: 'https://mail.example.test', secret: 'same', isLocal: false, setupToken: 'x', tickMs: 1e9, dbFile: ':memory:' };
+  const logs = [];
+  const probe = createApp(cfg, { db, log: () => {} });
+  db.insert(`INSERT INTO brands(slug, name, provider, provider_config, public_key, created_at) VALUES('a','A','resend',?, 'pk_a', 1)`, probe.app.secrets.encrypt({}));
+  createApp(cfg, { db, log: (...a) => logs.push(a.join(' ')) });
+  assert.ok(!logs.some((l) => /cannot unlock/.test(l)));
+});
+
+test('Resend cannot be saved without its key, so setup is not marked done with sending that cannot work', async () => {
+  const t = setup();
+  const { call, signIn } = await t.http();
+  try {
+    await signIn();
+    const r = await call('PATCH', `/api/admin/b/${t.brandId}`, { provider: 'resend', provider_config: { api_key: '' } });
+    assert.equal(r.status, 400); assert.match(r.body.error, /Resend API key/);
+  } finally { await t.inst.stop(); }
+});
+
+test('a wait that ran out while the automation was paused for weeks does not send the moment it comes back', async () => {
+  const t = setup();
+  const f = flowRow(t, { steps: [{ type: 'delay', amount: 1, unit: 'hours' }, mailStep('Still thinking it over?')] });
+  addToList(t.app, t.brandId, t.listId, t.person('ann@x.test').id);
+  await t.run();
+  t.app.db.run(`UPDATE flows SET status = 'paused' WHERE id = ?`, f);
+  t.advance(30 * 86400e3);
+  const { call, signIn } = await t.http();
+  try {
+    await signIn();
+    assert.equal((await call('POST', `/api/admin/b/${t.brandId}/flows/${f}/status`, { status: 'live' })).status, 200);
+    await t.run(); await t.run();
+    assert.equal(t.sent.length, 0);
+    assert.match(t.msgs()[0].reason, /held too long/);
+  } finally { await t.inst.stop(); }
+});
+
+test('a finished practice trip with its last email still queued does not send it after go-live', async () => {
+  const t = setup({ live: false });
+  flowRow(t, { steps: [mailStep('Only step')] });
+  addToList(t.app, t.brandId, t.listId, t.person('ann@x.test').id);
+  tickFlows(t.app); // queued, run done, nothing sent yet
+  t.app.db.run(`UPDATE flow_runs SET context = json_remove(context, '$._test')`);
+  const { call, signIn } = await t.http();
+  try {
+    await signIn();
+    assert.equal((await call('PATCH', `/api/admin/b/${t.brandId}`, { live: true })).status, 200);
+    await t.run();
+    assert.equal(t.sent.length, 0);
+    assert.equal(t.msgs()[0].status, 'skipped');
+  } finally { await t.inst.stop(); }
 });

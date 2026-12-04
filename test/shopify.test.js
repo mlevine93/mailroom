@@ -40,6 +40,7 @@ async function fakeShopify() {
         if (query.includes('webhookSubscriptions(')) return send(200, { data: { webhookSubscriptions: { nodes: s.subs.map((x, i) => ({ id: 'gid://x/' + i, ...x })) } } });
         if (query.includes('customers(')) {
           const start = variables.after ? Number(variables.after) : 0;
+          if (s.failAt != null && start === s.failAt) { s.failAt = null; return send(500, { errors: 'Internal error' }); }
           const nodes = s.customers.slice(start, start + 2);
           const end = start + nodes.length;
           return send(200, { data: { customers: { nodes, pageInfo: { hasNextPage: end < s.customers.length, endCursor: String(end) } } } });
@@ -204,6 +205,8 @@ test('checkouts and orders become events: the abandoned checkout reminder starts
 
     assert.equal((await t.hook('checkouts/create', { token: 'ck1', email: 'buyer@example.com' }, { secret: 'wrong' })).status, 401);
     assert.equal((await t.hook('checkouts/create', { token: 'ck1', email: 'buyer@example.com' }, { shop: 'other.myshopify.com' })).status, 401);
+    // Shopify always sends an id; a signed body with none is a copy someone is replaying.
+    assert.equal((await t.hook('checkouts/create', { token: 'ck1', email: 'buyer@example.com' }, { id: '' })).status, 400);
     // No email yet: nothing to do. Then the email arrives on an update.
     assert.equal((await (await t.hook('checkouts/create', { token: 'ck1', line_items: [] })).json()).did, 'no email yet');
     const checkout = { token: 'ck1', email: 'Buyer@Example.com', abandoned_checkout_url: 'https://candle-shop.myshopify.com/checkouts/ck1/recover', total_price: '42.00', currency: 'USD', buyer_accepts_marketing: true,
@@ -250,7 +253,9 @@ test('checkouts and orders become events: the abandoned checkout reminder starts
     const later = { token: 'ck4', email: 'guest@example.com', buyer_accepts_marketing: true, abandoned_checkout_url: 'https://candle-shop.myshopify.com/checkouts/ck4/recover',
       total_price: '9.00', currency: 'USD', shipping_address: { first_name: 'Gil', last_name: 'Guest' }, line_items: [{ title: 'Cart candle', quantity: 1 }] };
     assert.equal((await (await t.hook('checkouts/update', later)).json()).did, 'checkout updated');
-    assert.equal((await (await t.hook('checkouts/update', later)).json()).did, 'checkout seen');
+    // The same body again under a new id is a replay (the signature covers only the body), so it is dropped.
+    assert.equal((await (await t.hook('checkouts/update', later)).json()).repeat, true);
+    assert.equal((await (await t.hook('checkouts/update', { ...later, note: 'resent' })).json()).did, 'checkout seen');
     assert.equal(t.app.db.get(`SELECT COUNT(*) AS n FROM events WHERE dedupe_key = 'shopify:checkout:ck4'`).n, 1);
     assert.equal(JSON.parse(t.app.db.get('SELECT props FROM events WHERE id = ?', started.id).props).checkout_url, later.abandoned_checkout_url);
     const guest = t.app.db.get(`SELECT * FROM profiles WHERE email = 'guest@example.com'`);
@@ -390,6 +395,38 @@ test('a checkout that arrives after its order does not start a reminder; a big o
     await t.hook('orders/create', { id: 6, checkout_token: 'other1', email: 'billing@example.com', total_price: '3' });
     assert.equal((await (await t.hook('checkouts/update', { token: 'other1', email: 'cart@example.com', created_at: new Date(Date.now() - 864e5).toISOString() })).json()).did, 'already ordered');
     assert.equal(t.app.db.get(`SELECT COUNT(*) AS n FROM flow_runs WHERE status = 'active'`).n, 0);
+    // A paid checkout stops its reminder even when the order itself is late (Shopify retries for two days).
+    await t.hook('checkouts/update', { token: 'paid1', email: 'payer@example.com', buyer_accepts_marketing: true });
+    assert.equal(t.app.db.get(`SELECT COUNT(*) AS n FROM flow_runs WHERE status = 'active'`).n, 1);
+    assert.equal((await (await t.hook('checkouts/update', { token: 'paid1', email: 'payer@example.com', completed_at: new Date().toISOString() })).json()).did, 'completed');
+    assert.equal(t.app.db.get(`SELECT COUNT(*) AS n FROM flow_runs WHERE status = 'active'`).n, 0);
+    // A late "paid" for an old checkout does not stop the reminder for a newer cart.
+    await t.hook('checkouts/update', { token: 'old1', email: 'two@example.com', buyer_accepts_marketing: true });
+    t.app.db.run(`UPDATE flow_runs SET status = 'exited' WHERE status = 'active'`);
+    t.advance(3600e3);
+    await t.hook('checkouts/update', { token: 'new1', email: 'two@example.com', buyer_accepts_marketing: true });
+    await t.hook('checkouts/update', { token: 'old1', email: 'two@example.com', completed_at: new Date().toISOString() });
+    assert.equal(t.app.db.get(`SELECT COUNT(*) AS n FROM flow_runs WHERE status = 'active'`).n, 1);
+    t.app.db.run(`UPDATE flow_runs SET status = 'exited' WHERE status = 'active'`);
+    // Paid before the checkout's first email-bearing update arrived: no reminder starts later.
+    await t.hook('checkouts/update', { token: 'early1', email: 'early@example.com', completed_at: new Date().toISOString() });
+    assert.equal((await (await t.hook('checkouts/update', { token: 'early1', email: 'early@example.com', buyer_accepts_marketing: true })).json()).did, 'already ordered');
+  } finally { await t.close(); }
+});
+
+test('an import that fails part-way picks up from where it stopped on the next hourly check', async () => {
+  const t = await setup();
+  try {
+    t.fake.customers = [1, 2, 3, 4, 5, 6].map((i) => customer(i));
+    t.fake.failAt = 4;
+    await t.connect();
+    await t.waitFor(() => JSON.parse(t.app.db.get('SELECT sync FROM shopify_stores').sync).error);
+    const s = JSON.parse(t.app.db.get('SELECT sync FROM shopify_stores').sync);
+    assert.equal(s.running, true); assert.equal(s.done, 4); assert.equal(s.cursor, '4');
+    t.advance(3600e3 + 1); tickShopify(t.app);
+    await t.waitFor(() => JSON.parse(t.app.db.get('SELECT sync FROM shopify_stores').sync).finished_at);
+    assert.equal(JSON.parse(t.app.db.get('SELECT sync FROM shopify_stores').sync).done, 6);
+    assert.equal(t.app.db.get('SELECT COUNT(*) AS n FROM profiles').n, 6);
   } finally { await t.close(); }
 });
 

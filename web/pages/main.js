@@ -121,16 +121,16 @@ export async function outboxPage() {
   async function load() {
     const d = await api('GET', B(`/messages?status=${q.status}&kind=${q.kind}&channel=${q.channel}&page=${q.page}`));
     fill(table, d.rows.length ? h('table', {},
-      h('thead', {}, h('tr', {}, ['To', 'Message', 'From', 'Status', 'When'].map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['To', 'Message', 'Sent by', 'Status', 'When'].map((x) => h('th', {}, x)))),
       h('tbody', {}, d.rows.map((m) => h('tr', { class: 'click', tabindex: '0', onclick: () => showMessage(m.id), onkeydown: (e) => { if (e.key === 'Enter') showMessage(m.id); } },
         h('td', {}, m.channel === 'sms' ? m.to_phone || m.to_email : m.to_email), h('td', {}, m.channel === 'sms' ? [h('span', { class: 'pill' }, 'Text'), ' '] : null, m.subject || h('span', { class: 'muted' }, 'Built when it sends')),
-        h('td', {}, m.kind === 'campaign' ? `Campaign: ${m.campaign_name || 'deleted'}` : m.kind === 'flow' ? `Automation: ${m.flow_name || 'deleted'}` : 'Test'),
+        h('td', {}, m.kind === 'campaign' ? `Campaign: ${m.campaign_name || 'deleted'}` : m.kind === 'flow' ? `Automation: ${m.flow_name || 'deleted'}` : m.kind === 'confirm' ? 'Sign-up confirmation' : 'Test'),
         h('td', {}, pill(m.status), m.status === 'failed' || m.status === 'skipped' ? h('small', { style: { display: 'block' } }, m.reason) : null),
         h('td', {}, m.status === 'queued' ? `sends ${ago(m.send_after)}` : ago(m.sent_at || m.created_at)))))) : empty('Nothing here yet', 'Every email and text, sent or held in test mode, is listed here with the exact content.'),
     d.rows.length ? pager(d, (p) => { q.page = p; load(); }) : null);
   }
   await load();
-  const filter = (key, options) => select(options, q[key], (v) => { q[key] = v; q.page = 1; load().catch((e) => toast(e.message, true)); }, { class: 'inline', 'aria-label': key });
+  const filter = (key, options) => select(options, q[key], (v) => { q[key] = v; q.page = 1; load().catch((e) => toast(e.message, true)); }, { class: 'inline', 'aria-label': { channel: 'Email or text', status: 'Status', kind: 'Sent by' }[key] || key });
   return h('div', { class: 'stack' },
     pagehead('Outbox', 'Every email and text this brand has sent, is about to send, or wrote out in test mode.',
       filter('channel', [['', 'Email and text'], ['email', 'Email'], ['sms', 'Text']]),

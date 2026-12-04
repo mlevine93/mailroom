@@ -151,7 +151,7 @@ export function importBrand(app, data) {
     for (const f of (data.forms || [])) {
       const listId = map.get(Number(f.list_id));
       if (!listId) throw Object.assign(new Error(`The sign-up form "${str(f.name, 120)}" adds people to a list that is not in the file. Export the brand again.`), { status: 400 });
-      db.run('INSERT INTO forms(brand_id, list_id, name, config, token, created_at) VALUES(?,?,?,?,?,?)', id, listId, str(f.name, 120) || 'Form', JSON.stringify(f.config && typeof f.config === 'object' ? f.config : {}).slice(0, 5000), rand(12), now);
+      db.run('INSERT INTO forms(brand_id, list_id, name, config, token, created_at) VALUES(?,?,?,?,?,?)', id, listId, str(f.name, 120) || 'Form', (() => { const j = JSON.stringify(f.config && typeof f.config === 'object' && !Array.isArray(f.config) ? { double_optin: true, ...f.config } : { double_optin: true }); return j.length <= 5000 ? j : JSON.stringify({ double_optin: true }); })(), rand(12), now);
     }
     db.run('INSERT INTO audit(brand_id, action, detail, ts) VALUES(?,?,?,?)', id, 'brand.import', `${map.size} lists, ${flows} automations`, now);
     return { id, lists: map.size, flows };

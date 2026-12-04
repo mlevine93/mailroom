@@ -21,8 +21,8 @@ function importDialog(lists) {
     v.mapping = p.mapping;
     const hasConsentCol = () => v.mapping.includes('consent');
     fill(stage, 
-      h('p', {}, `${num(p.count)} rows found. Check what each column is.`),
-      h('div', { class: 'card flush', style: { overflowX: 'auto' } }, h('table', {},
+      h('p', {}, `${num(p.count)} ${p.count === 1 ? 'row' : 'rows'} found. Check what each column is.`),
+      h('div', { class: 'card flush import-map', style: { overflowX: 'auto', maxWidth: '100%' } }, h('table', {},
         h('thead', {}, h('tr', {}, p.headers.map((hd, i) => h('th', {}, hd, select(MAP, v.mapping[i], (x) => { v.mapping[i] = x; }, { 'aria-label': `Column ${hd}` }))))),
         h('tbody', {}, p.sample.map((r) => h('tr', {}, p.headers.map((_, i) => h('td', {}, r[i] ?? ''))))))),
       field('Add them to a list', select([[0, 'No list'], ...lists.map((l) => [l.id, l.name])], v.list_id, (x) => { v.list_id = Number(x); })),
@@ -181,7 +181,7 @@ export async function audiencesPage() {
     const v = { name: s?.name || '', rules: structuredClone(s?.rules || { match: 'all', conditions: [{ type: 'prop', field: 'status', op: 'eq', value: 'subscribed' }] }) };
     const count = h('div', { class: 'note' }, 'Counting…');
     let t;
-    const recount = () => { clearTimeout(t); t = setTimeout(async () => { try { const r = await api('POST', B('/segments/preview'), { rules: v.rules }); count.textContent = `${num(r.count)} people match right now, ${num(r.subscribed)} of them subscribed.${r.sample.length ? ' For example: ' + r.sample.slice(0, 3).map((x) => x.email).join(', ') : ''}`; } catch (e) { count.textContent = e.message; } }, 300); };
+    const recount = () => { clearTimeout(t); t = setTimeout(async () => { try { const r = await api('POST', B('/segments/preview'), { rules: v.rules }); count.textContent = `${num(r.count)} ${r.count === 1 ? 'person matches' : 'people match'} right now, ${num(r.subscribed)} of them subscribed.${r.sample.length ? ' For example: ' + r.sample.slice(0, 3).map((x) => x.email).join(', ') : ''}`; } catch (e) { count.textContent = e.message; } }, 300); };
     recount();
     const m = modal({
       title: s ? 'Edit segment' : 'New segment', size: 'wide',

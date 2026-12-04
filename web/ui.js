@@ -65,6 +65,9 @@ export async function api(method, path, body) {
 export const B = (path = '') => `/api/admin/b/${state.brand.id}${path}`;
 
 export function toast(message, bad = false) {
+  const box0 = document.getElementById('toasts');
+  // The same error twice in a row shows once.
+  if (bad && [...box0.querySelectorAll('.toast.bad span')].some((x) => x.textContent === message)) return;
   const t = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : null }, h('span', {}, message),
     bad ? h('button', { class: 'toast-x', 'aria-label': 'Dismiss', onclick: () => t.remove() }, '×') : null);
   const box = document.getElementById('toasts');
@@ -77,7 +80,9 @@ export const act = (fn) => async (e) => {
   const btn = e?.currentTarget?.tagName === 'BUTTON' ? e.currentTarget : null;
   if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
   const slow = btn ? setTimeout(() => btn.classList.add('busy'), 400) : null;
-  try { await fn(e); } catch (err) { toast(err.message, true); } finally { clearTimeout(slow); if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.classList.remove('busy'); } }
+  // A step that worked clears the error messages left over from earlier tries.
+  const before = [...document.querySelectorAll('#toasts .toast.bad')];
+  try { await fn(e); before.forEach((x) => x.remove()); } catch (err) { toast(err.message, true); } finally { clearTimeout(slow); if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.classList.remove('busy'); } }
 };
 
 export function modal({ title, body, actions = [], size = '', onClose }) {
@@ -91,10 +96,10 @@ export function modal({ title, body, actions = [], size = '', onClose }) {
     if (below) below.inert = false; else if (app) app.inert = false;
     onClose?.(); last?.focus?.();
   };
-  // Escape, the X and a click outside all ask first when something was typed. The dialog's own buttons close it directly.
+  // Escape, the X and a click outside all ask first when something was typed or chosen. The dialog's own buttons close it directly.
   let asking = false;
   const tryClose = async () => {
-    if (!touched || !actions.length) return close();
+    if (!touched) return close();
     if (asking) return;
     asking = true;
     const yes = await confirmBox('Close without saving?', 'What you typed in this box will be lost.', { label: 'Close without saving', danger: true });
@@ -116,9 +121,11 @@ export function modal({ title, body, actions = [], size = '', onClose }) {
     body,
     actions.length ? h('footer', {}, actions) : null);
   box.addEventListener('input', () => { touched = true; });
+  box.addEventListener('change', () => { touched = true; });
   const scrim = h('div', { class: 'scrim', onmousedown: (e) => { if (e.target === scrim) tryClose(); } }, box);
   const under = [...document.querySelectorAll('.scrim')].pop();
   if (under) under.inert = true; else if (app) app.inert = true;
+  scrim._close = close; scrim._dirty = () => touched;
   document.body.append(scrim);
   document.addEventListener('keydown', onKey);
   (box.querySelector('input, textarea, select') || box.querySelector('button.primary') || box.querySelector('button'))?.focus();

@@ -34,6 +34,17 @@ export function makeSecrets(secret) {
       const body = Buffer.concat([c.update(JSON.stringify(obj), 'utf8'), c.final()]);
       return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), body.toString('base64')].join('.');
     },
+    // True when this key opens the sealed value (even one holding {}); false when it was sealed with another key.
+    opens(str) {
+      try {
+        const [v, iv, tag, body] = String(str).split('.');
+        if (v !== 'v1') return false;
+        const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
+        d.setAuthTag(Buffer.from(tag, 'base64'));
+        Buffer.concat([d.update(Buffer.from(body, 'base64')), d.final()]);
+        return true;
+      } catch { return false; }
+    },
     decrypt(str) {
       if (!str) return {};
       try {

@@ -213,8 +213,8 @@ export async function settingsPage(args = []) {
     state.meta.local && !b.live ? h('div', { class: 'note warn' }, 'This copy runs on your own computer. Going live needs it online at a public address, so that unsubscribe links and open tracking work for the people you email.') : null,
     h('div', {}, b.live
       ? h('button', { class: 'btn', onclick: act(async () => { await api('PATCH', B(''), { live: false }); toast('Back in test mode.'); await reload(); }) }, 'Switch back to test mode')
-      : h('button', { class: 'btn go', onclick: act(async () => {
-        if (!(await confirmBox(`Take ${b.name} live?`, h('div', { class: 'stack' }, h('p', {}, `From this moment, automations that are on and campaigns you approve send real email from ${b.from_email || 'your From address'}.`), h('p', { class: 'muted' }, 'Emails already written in test mode are not sent. Anything still waiting in the queue will send.')), { label: 'Go live', go: true }))) return;
+      : h('button', { class: 'btn go', disabled: !!state.meta.local, onclick: act(async () => {
+        if (!(await confirmBox(`Take ${b.name} live?`, h('div', { class: 'stack' }, h('p', {}, `From this moment, automations that are on and campaigns you approve send real email from ${b.from_email || 'your From address'}.`), h('p', { class: 'muted' }, 'Emails already written in test mode are not sent. Trips through automations that began in test mode end; new ones start for real. Approved campaigns still waiting will send.')), { label: 'Go live', go: true }))) return;
         await api('PATCH', B(''), { live: true }); toast(`${b.name} is live.`); await reload();
       }) }, 'Go live…')));
 
@@ -393,8 +393,9 @@ function shopifyCard(d, redraw) {
     h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your Shopify store'), st ? pill(st.status === 'disconnected' ? 'cancelled' : 'draft', st.status === 'disconnected' ? 'Disconnected' : 'Not finished') : null),
     h('p', { class: 'muted', style: { margin: 0 } }, 'Bring in your customers, and send emails when someone orders or leaves a cart. Takes about 10 minutes, once.'),
     st?.error ? h('p', { class: 'note bad', style: { margin: 0 } }, st.error) : null,
+    state.meta.local ? h('div', { class: 'note warn' }, 'This copy runs on your own computer, so Shopify cannot reach the addresses below until it is online.') : null,
     h('ol', { style: { margin: 0, paddingLeft: '20px', lineHeight: 1.7 } },
-      h('li', {}, 'Go to dev.shopify.com and sign in with the account that owns the store. Open Apps, then Create app, then Start from Dev Dashboard.'),
+      h('li', {}, 'Go to ', h('a', { href: 'https://dev.shopify.com', target: '_blank', rel: 'noopener' }, 'dev.shopify.com'), ' and sign in with the account that owns the store. Open Apps, then Create app, then Start from Dev Dashboard.'),
       h('li', {}, 'In the app\'s settings, paste these two addresses, and turn off embedding in the Shopify admin:',
         h('div', { class: 'stack', style: { gap: '6px', margin: '6px 0' } }, copyRow('App URL', d.setup.app_url), copyRow('Redirect URL', d.setup.redirect_url))),
       h('li', {}, 'Give it these access scopes: ', h('code', {}, d.setup.scopes), '.'),

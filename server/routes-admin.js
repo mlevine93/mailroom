@@ -6,7 +6,7 @@ import { parse } from './db.js';
 import { rand, sha } from './crypto.js';
 import { upsertProfile, addToList, trackEvent, unsubscribe, getProfile, normEmail, validEmail } from './audience.js';
 import { cleanRules, matchProfiles } from './rules.js';
-import { cleanSteps, cleanTrigger, flowStats, walkSteps, cleanReplyTo, findStep } from './flows.js';
+import { cleanSteps, cleanTrigger, flowStats, walkSteps, cleanReplyTo, findStep, MARKETING_EVENTS } from './flows.js';
 import { cleanAudience, audienceProfiles, campaignStats } from './campaigns.js';
 import { buildEmail, contextFor, themeOf, cleanBlocks, renameSignatureTags, renameInBlocks, DEFAULT_THEME } from './render.js';
 import { cleanRichHtml, cleanSigName } from '../web/richtext.js';
@@ -94,7 +94,7 @@ export function adminRoutes(r, app) {
       return { ...brandOut(app, b), stats: { people: s.people, subscribed: s.subscribed || 0, sent: m.sent || 0, dry: m.dry || 0, queued: m.queued || 0, failed: m.failed || 0, live_flows: flows } };
     }),
     sms_providers: Object.fromEntries(Object.entries(SMS_PROVIDERS).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret }])),
-    public_url: app.cfg.publicUrl, local: app.cfg.isLocal, providers: Object.fromEntries(Object.entries(PROVIDERS).filter(([, p]) => !p.managed || managedOn(app)).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret, managed: !!p.managed }])),
+    public_url: app.cfg.publicUrl, local: app.cfg.isLocal && !app.cfg.allowLocalLive, providers: Object.fromEntries(Object.entries(PROVIDERS).filter(([, p]) => !p.managed || managedOn(app)).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret, managed: !!p.managed }])),
     managed: managedOn(app) ? { limit: app.cfg.managed.limit, ...(sharedOn(app) ? { shared: { domain: app.cfg.managed.sharedDomain, limit: app.cfg.managed.sharedLimit } } : {}) } : null,
     default_theme: DEFAULT_THEME,
   }));
@@ -187,6 +187,7 @@ export function adminRoutes(r, app) {
         if (privateHost && process.env.ALLOW_PRIVATE_SMTP !== '1') fail(400, 'Enter your mail provider\'s server name, such as smtp.gmail.com. Private and local addresses are not allowed.');
         if (![25, 465, 587, 2525].includes(Number(cfg.port)) && process.env.ALLOW_PRIVATE_SMTP !== '1') fail(400, 'Use port 465 or 587 (or 25 or 2525 if your provider says so).');
       }
+      if (body.provider === 'resend' && !cfg.api_key) fail(400, 'Paste your Resend API key first. It starts with re_.');
       if (body.provider === 'resend' && body.provider_config?.api_key && !/^re_\S+$/.test(cfg.api_key)) {
         fail(400, 'That Resend API key does not look right. Resend keys start with re_.');
       }
@@ -222,7 +223,7 @@ export function adminRoutes(r, app) {
       next.sms_config = p ? app.secrets.encrypt(cfg) : '';
     }
     if (body.sms_settings && typeof body.sms_settings === 'object') next.sms_settings = JSON.stringify(smsSettings({ sms_settings: { ...parse(brand.sms_settings, {}), ...body.sms_settings } }));
-    if (next.provider === 'none' && next.sms_provider === 'none') next.live = 0;
+    if (next.provider === 'none' && next.sms_provider === 'none') { if (brand.live) audit(brand.id, 'brand.test_mode', 'no sending service left'); next.live = 0; }
     if (body.live != null) {
       if (body.live) {
         if (next.provider === 'none' && next.sms_provider === 'none') fail(400, 'Connect a sending service before going live.');
@@ -241,6 +242,16 @@ export function adminRoutes(r, app) {
       }
       next.live = body.live ? 1 : 0;
       if (!!brand.live !== !!next.live) audit(brand.id, next.live ? 'brand.live' : 'brand.test_mode');
+      // Practice trips through automations end at go-live, so nobody gets step 2 of a series whose step 1 was only a test copy.
+      if (next.live && !brand.live) {
+        // Runs saved before practice runs were marked are caught by their start time: after the brand last went into test mode.
+        const since = db.get(`SELECT MAX(ts) AS t FROM audit WHERE brand_id = ? AND action = 'brand.test_mode'`, brand.id)?.t ?? brand.created_at;
+        const practice = `brand_id = ? AND status IN ('active', 'done') AND (json_extract(context, '$._test') = 1 OR (json_extract(context, '$._test') IS NULL AND started_at >= ?))`;
+        // A finished practice trip can still have its last email waiting in the queue, so that is dropped too.
+        db.run(`UPDATE messages SET status = 'skipped', reason = 'started in test mode' WHERE brand_id = ? AND status = 'queued' AND run_id IN (SELECT id FROM flow_runs WHERE ${practice})`, brand.id, brand.id, since);
+        db.run(`UPDATE flow_runs SET context = json_set(context, '$._test', 1) WHERE ${practice}`, brand.id, since);
+        db.run(`UPDATE flow_runs SET status = 'exited', finished_at = ?, next_at = NULL, exit_reason = 'started in test mode' WHERE status = 'active' AND brand_id = ? AND json_extract(context, '$._test') = 1`, app.now(), brand.id);
+      }
     }
     db.run(
       `UPDATE brands SET name=?, from_name=?, from_email=?, reply_to=?, postal_address=?, website=?, logo_url=?, theme=?, provider=?, provider_config=?, live=?, rate_per_min=?, track_opens=?, track_clicks=?, sms_provider=?, sms_config=?, sms_settings=? WHERE id=?`,
@@ -251,7 +262,16 @@ export function adminRoutes(r, app) {
 
   r.delete(B, ({ brand, body }) => {
     if (str(body.confirm).trim() !== brand.name) fail(400, 'Type the brand name exactly to delete it.');
-    db.run('DELETE FROM brands WHERE id = ?', brand.id);
+    db.tx(() => {
+      db.run('DELETE FROM brands WHERE id = ?', brand.id);
+      // The brand's history can name the people on it, so it goes too; invites stop pointing at it.
+      db.run('DELETE FROM audit WHERE brand_id = ?', brand.id);
+      db.run(`DELETE FROM shopify_seen WHERE id LIKE ?`, `${brand.id}:%`);
+      for (const i of db.all(`SELECT id, brands FROM invites WHERE brands != '[]'`)) {
+        const kept = parse(i.brands, []).filter((x) => Number(x) !== brand.id);
+        db.run('UPDATE invites SET brands = ? WHERE id = ?', JSON.stringify(kept), i.id);
+      }
+    });
     audit(null, 'brand.delete', brand.name);
     return { ok: true };
   }, { owner: true });
@@ -763,6 +783,7 @@ export function adminRoutes(r, app) {
       if (hasPlaceholder(c)) fail(400, 'This email still has placeholder text in [brackets]. Replace it with your own words.');
       if (!brand.from_email) fail(400, 'Add a From address in Settings first.');
       if (!brand.postal_address.trim()) fail(400, 'Add your postal address in Settings first.');
+      if (brand.live && brand.provider === 'none') fail(400, 'Connect a sending service in Settings first. (In test mode you can practise without one.)');
     }
     const aud = audienceProfiles(app, brand.id, c.audience, c.channel);
     if (!aud.eligible.length) fail(400, sms ? 'Nobody in this audience has agreed to get texts yet.' : 'Nobody in this audience can receive marketing email yet.');
@@ -833,6 +854,10 @@ export function adminRoutes(r, app) {
     if (!emails && !texts) out.push('Add at least one email or text.');
     if (emails && !brand.from_email) out.push('Add a From address in Settings.');
     if (emails && f.kind === 'marketing' && !brand.postal_address.trim()) out.push('Add your postal address in Settings.');
+    // "Order and account" email skips the unsubscribe link and reaches people who unsubscribed, so it may only answer
+    // something the person did as a customer, never a sign-up or a shopping reminder.
+    if (f.kind === 'transactional' && t.type === 'list_join') out.push('Joining a list starts marketing email. Set "Kind of message" to Marketing.');
+    if (f.kind === 'transactional' && t.type === 'event' && MARKETING_EVENTS.includes(t.event)) out.push(`"${t.event}" starts a shopping reminder, which is marketing. Set "Kind of message" to Marketing.`);
     return out;
   };
   r.get(`${B}/flows`, ({ brand }) => ({
@@ -897,7 +922,8 @@ export function adminRoutes(r, app) {
     const f = own('flows', params.id, brand.id);
     const status = ['live', 'paused', 'draft'].includes(body.status) ? body.status : fail(400, 'Unknown status.');
     if (status === 'live') { const problems = flowProblems(brand, f); if (problems.length) fail(400, problems[0]); }
-    db.run('UPDATE flows SET status = ?, updated_at = ? WHERE id = ?', status, app.now(), f.id);
+    // When a paused automation comes back, mail it held for more than a day is dropped (see sender.js), so note the moment.
+    db.run('UPDATE flows SET status = ?, updated_at = ?, resumed_at = ? WHERE id = ?', status, app.now(), status === 'live' && f.status !== 'live' ? app.now() : f.resumed_at, f.id);
     audit(brand.id, 'flow.' + status, `${f.name} (${brand.live ? 'brand LIVE' : 'brand in test mode'})`);
     return { ok: true };
   });
@@ -952,7 +978,7 @@ export function adminRoutes(r, app) {
   const formOut = (f) => ({ ...f, config: parse(f.config, {}), url: `${app.cfg.publicUrl}/f/${f.token}` });
   const cleanForm = (c = {}) => ({
     headline: str(c.headline, 120), text: str(c.text, 400), button: str(c.button, 40) || 'Sign up', success: str(c.success, 300) || 'You are on the list.',
-    double_optin: !!c.double_optin, ask_name: !!c.ask_name, consent_text: str(c.consent_text, 300), ask_phone: !!c.ask_phone, sms_consent_text: str(c.sms_consent_text, 400),
+    double_optin: c.double_optin !== false && c.double_optin !== 'false', ask_name: !!c.ask_name, consent_text: str(c.consent_text, 300), ask_phone: !!c.ask_phone, sms_consent_text: str(c.sms_consent_text, 400),
   });
   r.get(`${B}/forms`, ({ brand }) => ({ forms: db.all('SELECT f.*, l.name AS list_name FROM forms f JOIN lists l ON l.id = f.list_id WHERE f.brand_id = ? ORDER BY f.id DESC', brand.id).map(formOut) }));
   r.post(`${B}/forms`, ({ brand, body }) => {

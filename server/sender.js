@@ -3,8 +3,8 @@
 import { rand } from './crypto.js';
 import { parse } from './db.js';
 import { buildEmail, applyTracking, contextFor } from './render.js';
-import { findStep } from './flows.js';
-import { isSuppressed, trackEvent, smsUnsubscribe, smsOptedOut } from './audience.js';
+import { findStep, isMarketing } from './flows.js';
+import { isSuppressed, suppress, trackEvent, smsUnsubscribe, smsOptedOut } from './audience.js';
 import { SMS_PROVIDERS, renderSms, quietUntil, smsSettings, normPhone, DEAD_NUMBER_CODES } from './sms.js';
 import { sendResend } from './providers/resend.js';
 import { sendSmtp } from './providers/smtp.js';
@@ -36,7 +36,7 @@ function contentFor(app, msg) {
   if (msg.kind === 'flow') {
     const f = app.db.get('SELECT * FROM flows WHERE id = ?', msg.flow_id);
     const found = f && findStep(parse(f.steps, []), msg.step_id);
-    return found ? { content: found.step, marketing: f.kind === 'marketing', flow: f, run: app.db.get('SELECT * FROM flow_runs WHERE id = ?', msg.run_id) } : null;
+    return found ? { content: found.step, marketing: isMarketing(f), flow: f, run: app.db.get('SELECT * FROM flow_runs WHERE id = ?', msg.run_id) } : null;
   }
   return null;
 }
@@ -49,6 +49,15 @@ export function fromHeader(brand, override = '') {
 }
 
 // Decide and prepare one message. Returns { action: 'skip' | 'fail' | 'dry' | 'send', ... }.
+// Two more reasons a queued automation message is dropped. A trip that began in test mode is a practice run and never
+// reaches anyone once the brand is live. And mail held while the automation was paused is dropped if it was due more
+// than a day before the automation came back: a month-old cart reminder should not go out the moment it is switched on.
+function flowStale(app, brand, msg, src) {
+  if (brand.live && parse(src.run.context, {})._test) return { action: 'skip', reason: 'started as a practice run, before the brand went live' };
+  if (msg.send_after < app.now() - 86400e3 && Number(src.flow.resumed_at) > msg.send_after + 86400e3) return { action: 'skip', reason: 'was held too long while the automation was paused' };
+  return null;
+}
+
 export function prepare(app, msg) {
   const { db } = app;
   const brand = db.get('SELECT * FROM brands WHERE id = ?', msg.brand_id);
@@ -75,6 +84,7 @@ export function prepare(app, msg) {
     if (src.flow.status !== 'live') return { action: 'hold' };
     if (!src.run || src.run.status === 'exited') return { action: 'skip', reason: src.run?.exit_reason || 'left the automation' };
     if (src.flow.exit_event && hasExited(app, src.flow, src.run)) return { action: 'skip', reason: `did "${src.flow.exit_event}"` };
+    const stale = flowStale(app, brand, msg, src); if (stale) return stale;
   }
 
   if (isSuppressed(app, brand.id, profile.email) || ['bounced', 'complained'].includes(profile.status)) return { action: 'skip', reason: 'address is suppressed' };
@@ -116,6 +126,7 @@ function prepareSms(app, msg, brand) {
     if (src.flow.status !== 'live') return { action: 'hold' };
     if (!src.run || src.run.status === 'exited') return { action: 'skip', reason: src.run?.exit_reason || 'left the automation' };
     if (src.flow.exit_event && hasExited(app, src.flow, src.run)) return { action: 'skip', reason: `did "${src.flow.exit_event}"` };
+    const stale = flowStale(app, brand, msg, src); if (stale) return stale;
   }
   if (!profile.phone) return { action: 'skip', reason: 'no mobile number on file' };
   if (profile.sms_status === 'unsubscribed' || smsOptedOut(app, brand.id, profile.phone)) return { action: 'skip', reason: 'opted out of texts' };
@@ -238,6 +249,11 @@ async function deliver(app, msg) {
     }
     if (e.permanent || attempts >= 4) {
       db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, reason, msg.id);
+      // A mail server that says the mailbox does not exist is a hard bounce: never try that address again.
+      if (e.badAddress && msg.channel !== 'sms' && msg.to_email) {
+        db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,'bounce',?)`, msg.id, plan.brand.id, app.now());
+        suppress(app, plan.brand.id, msg.to_email, 'bounce');
+      }
       return 'fail';
     }
     // A clear "did not send" answer from the service: safe to try again later.

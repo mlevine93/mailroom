@@ -71,11 +71,23 @@ export function cleanTrigger(t) {
 }
 
 // Called whenever a person joins a list or does something. Starts a run in each live flow that matches.
+// Events that mean someone is still shopping. Email about them is marketing, whatever the automation is set to.
+export const MARKETING_EVENTS = ['Started Checkout', 'Checkout Started', 'Added to Cart', 'Viewed Product', 'Active on Site'];
+// "Order and account" email skips the unsubscribe link and reaches people who unsubscribed, so it may only answer something
+// the person did as a customer. A sign-up or a shopping reminder is marketing, even in an automation saved before this rule.
+export function isMarketing(flow) {
+  if (flow.kind !== 'transactional') return true;
+  const t = parse(flow.trigger_def, {});
+  return t.type === 'list_join' || (t.type === 'event' && MARKETING_EVENTS.includes(t.event));
+}
+
 export function triggerFlows(app, brandId, profileId, trig) {
   const flows = app.db.all(`SELECT * FROM flows WHERE brand_id = ? AND status = 'live'`, brandId);
   if (!flows.length) return 0;
   const profile = app.db.get('SELECT * FROM profiles WHERE id = ? AND brand_id = ?', profileId, brandId);
   if (!profile) return 0;
+  // A trip that starts in test mode stays a practice run: it must not carry on to real people once the brand goes live.
+  const practice = !app.db.get('SELECT live FROM brands WHERE id = ?', brandId)?.live;
   let started = 0;
   for (const f of flows) {
     const t = parse(f.trigger_def, {});
@@ -86,7 +98,7 @@ export function triggerFlows(app, brandId, profileId, trig) {
     if (t.filter && !evaluate(app, profile, t.filter, ctx)) continue;
     // Marketing automations only take in people who can receive marketing, so a "once" run is never used up on someone it cannot email.
     const steps = parse(f.steps, []);
-    if (f.kind === 'marketing' && !canReceive(profile, flowChannels(steps))) continue;
+    if (isMarketing(f) && !canReceive(profile, flowChannels(steps))) continue;
     // once: one trip ever. one_at_a_time: again only after the last trip ended. always: every trigger gets its own trip.
     if (f.reentry === 'once' && app.db.get('SELECT 1 AS x FROM flow_runs WHERE flow_id = ? AND profile_id = ?', f.id, profileId)) continue;
     if (f.reentry !== 'always' && app.db.get(`SELECT 1 AS x FROM flow_runs WHERE flow_id = ? AND profile_id = ? AND status = 'active'`, f.id, profileId)) continue;
@@ -94,6 +106,7 @@ export function triggerFlows(app, brandId, profileId, trig) {
     const now = app.now();
     // Remember the newest event at the start, so "stop when they do X" only counts things that happen afterwards.
     ctx._eid = app.db.get('SELECT COALESCE(MAX(id), 0) AS id FROM events').id;
+    if (practice) ctx._test = 1;
     app.db.run(
       `INSERT INTO flow_runs(flow_id, brand_id, profile_id, status, step_id, next_at, context, started_at) VALUES(?,?,?,'active',?,?,?,?)`,
       f.id, brandId, profileId, steps[0].id, now, JSON.stringify(ctx), now);
@@ -113,13 +126,15 @@ function advance(app, run) {
   const steps = parse(flow.steps, []);
   const ctx = parse(run.context, {});
   const channels = flowChannels(steps);
+  // When this step was really due. After a long pause it can be weeks ago, which lets the sender drop it as stale.
+  const due = Math.min(now, Number(run.next_at) || now);
   let stepId = run.step_id;
   for (let guard = 0; guard < 200; guard++) {
     if (!stepId) return finish('done');
     if (flow.exit_event && hasExited(app, flow, run)) {
       return finish('exited', `did "${flow.exit_event}"`);
     }
-    if (flow.kind === 'marketing' && !canReceive(profile, channels)) return finish('exited', ['unsubscribed', 'bounced', 'complained'].includes(profile.status) ? profile.status : 'can no longer be reached');
+    if (isMarketing(flow) && !canReceive(profile, channels)) return finish('exited', ['unsubscribed', 'bounced', 'complained'].includes(profile.status) ? profile.status : 'can no longer be reached');
     const found = findStep(steps, stepId);
     if (!found) return finish('exited', 'step was removed from the flow');
     const { step, next } = found;
@@ -130,10 +145,10 @@ function advance(app, run) {
       return;
     }
     if (step.type === 'email') {
-      enqueue(app, { brand_id: flow.brand_id, profile_id: profile.id, kind: 'flow', flow_id: flow.id, step_id: step.id, run_id: run.id, to_email: profile.email });
+      enqueue(app, { brand_id: flow.brand_id, profile_id: profile.id, kind: 'flow', flow_id: flow.id, step_id: step.id, run_id: run.id, to_email: profile.email, send_after: due });
       stepId = next;
     } else if (step.type === 'sms') {
-      enqueue(app, { brand_id: flow.brand_id, profile_id: profile.id, kind: 'flow', channel: 'sms', flow_id: flow.id, step_id: step.id, run_id: run.id, to_email: profile.email, to_phone: profile.phone });
+      enqueue(app, { brand_id: flow.brand_id, profile_id: profile.id, kind: 'flow', channel: 'sms', flow_id: flow.id, step_id: step.id, run_id: run.id, to_email: profile.email, to_phone: profile.phone, send_after: due });
       stepId = next;
     } else if (step.type === 'split') {
       const branch = evaluate(app, profile, step.rules, ctx) ? step.yes : step.no;

@@ -102,7 +102,9 @@ export function publicRoutes(r, app) {
       try {
         db.tx(() => {
           const brand = db.get('SELECT * FROM brands WHERE id = ?', f.brand_id);
-          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: body.first_name }, {});
+          // A stranger can type anyone's email, so a form names only a new person and never renames someone already on file.
+          const named = db.get('SELECT 1 AS x FROM profiles WHERE brand_id = ? AND email = ?', f.brand_id, normEmail(body.email)) ? '' : body.first_name;
+          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: named }, {});
           // Already on this list: nothing to do. Subscribed but not on this list: they still confirm, or anyone could sign them up for it.
           if (db.get('SELECT 1 AS x FROM list_members WHERE list_id = ? AND profile_id = ?', f.list_id, profile.id)) return;
           if (['unsubscribed', 'bounced', 'complained'].includes(profile.status)) return; // they can use the link on the unsubscribe page
@@ -132,7 +134,7 @@ export function publicRoutes(r, app) {
           // Anyone can type any email here, so a form may add a number to a new person but never replace one already on file.
           const known = db.get('SELECT phone FROM profiles WHERE brand_id = ? AND email = ?', f.brand_id, normEmail(body.email));
           if (known) phone = '';
-          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: body.first_name, phone },
+          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: known ? '' : body.first_name, phone },
             { consent: true, source: `form: ${f.name}`, sms_consent: !!phone && (body.sms_ok === 'on' || body.sms_ok === true), sms_source: `form: ${f.name}`, country: smsSettings(brand).country });
           addToList(app, f.brand_id, f.list_id, profile.id, { source: `form: ${f.name}` });
         });
@@ -315,7 +317,9 @@ catch(x){err.textContent=x.message;err.style.display='block';b.disabled=false;}}
     if (changed && msg) db.run(`INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,'unsubscribe',?)`, msg.id, p.brand_id, app.now());
     sendHtml(res, 200, page(brand, 'Unsubscribed', `<h1>Done. You are unsubscribed.</h1><p>${esc(p.email)} will not get marketing email from ${esc(brand.name)}.</p><form method="post"><input type="hidden" name="action" value="resubscribe"><button class="quiet">That was a mistake, sign me back up</button></form>`));
     return null;
-  }, { public: true, limit: [60, 60e3] });
+  // Gmail and Yahoo send one-click unsubscribes from a few shared servers, so the limit is generous: each link carries
+  // an unguessable token, and a refused unsubscribe would leave someone on the list.
+  }, { public: true, limit: [3000, 60e3] });
 
   // ---- Twilio webhooks: replies (STOP, START, HELP, anything else) and delivery reports ----
   const xml = (res, inner = '') => { res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' }); res.end(`<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`); return null; };
