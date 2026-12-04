@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3 (2026-12-04)
+
+- Shopify cart reminders now always have a link. Shopify sends no recovery link while a checkout is open, so "Started Checkout" links to the store's cart, refilled with the same items (`/cart/<variant>:<quantity>,...`). Personalized or subscription items, or a link past 2,048 bytes, get the plain cart page. If Shopify's own recovery link ever arrives, it replaces this.
+- The cart in a reminder (items, count, total and link) follows the newest Shopify update by its own timestamp, so a late, older delivery can't bring back an old cart, and an emptied cart shows as empty.
+
 ## 0.5.2 (2026-12-04)
 
 - Works on phones: the bottom menu fits (More opens on its own row), tables become labeled cards, buttons and small controls are bigger to tap, long email addresses wrap, and nothing scrolls sideways down to 320px wide.

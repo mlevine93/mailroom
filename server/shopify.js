@@ -155,6 +155,21 @@ const consentFrom = (state) => {
 const money = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 100) / 100);
 const itemsOf = (lines) => (Array.isArray(lines) ? lines : []).slice(0, 20);
 const itemCount = (lines) => (Array.isArray(lines) ? lines : []).reduce((n, l) => n + (Number(l?.quantity) || 0), 0);
+// Shopify sends no recovery link while a checkout is still open, so reminders link to the store's cart instead,
+// refilled with the same items (a Shopify cart permalink: /cart/<variant id>:<quantity>,...). If any line can't be
+// written that way, or would lose something a permalink can't carry (personalization, a subscription plan), or the
+// link would pass Shopify's 2,048-byte limit, it is the plain cart page.
+const cartBase = (shop) => (shop ? `https://${shop}/cart` : '');
+const cartLink = (shop, lines) => {
+  const base = cartBase(shop);
+  if (!base) return '';
+  const all = Array.isArray(lines) ? lines : [];
+  const extras = (v) => (Array.isArray(v) ? v.length > 0 : !!v && typeof v === 'object' ? Object.keys(v).length > 0 : !!v);
+  const plain = (l) => !extras(l?.properties) && !l?.selling_plan_id && !extras(l?.selling_plan) && !extras(l?.selling_plan_allocation);
+  const parts = all.map((l) => (plain(l) && /^\d+$/.test(String(l?.variant_id ?? '')) && /^[1-9]\d*$/.test(String(l?.quantity ?? '')) ? `${l.variant_id}:${l.quantity}` : null));
+  const url = parts.length && parts.every(Boolean) ? `${base}/${parts.join(',')}` : base;
+  return url.length <= 2048 ? url : base;
+};
 const itemSummary = (lines) => itemsOf(lines).map((l) => `${Number(l.quantity) > 1 ? l.quantity + ' x ' : ''}${String(l.title || l.name || '').slice(0, 80)}`).filter(Boolean).join(', ').slice(0, 500);
 
 function person(app, brandId, { email, first_name, last_name, consent, accepts, props }, source) {
@@ -273,8 +288,10 @@ export function applyWebhook(app, brandId, topic, p) {
       || app.db.get(`SELECT 1 AS x FROM events WHERE brand_id = ? AND profile_id = ? AND name = 'Placed Order' AND ts >= ?`, brandId, prof.id, Number.isFinite(began) ? began : app.now() - 3600e3)) return 'already ordered';
     // One "Started Checkout" per checkout, whenever it first has an email (often an update, not the create).
     const key = 'shopify:checkout:' + token;
-    const props = { checkout_url: String(p.abandoned_checkout_url || ''), total: money(p.total_price), currency: String(p.currency || ''),
-      items: itemSummary(p.line_items), item_count: itemCount(p.line_items), source: 'shopify' };
+    const shop = row(app, brandId)?.shop || '';
+    const fallback = (u) => !!cartBase(shop) && (u === cartBase(shop) || String(u).startsWith(cartBase(shop) + '/'));
+    const props = { checkout_url: String(p.abandoned_checkout_url || '') || cartLink(shop, p.line_items), total: money(p.total_price), currency: String(p.currency || ''),
+      items: itemSummary(p.line_items), item_count: itemCount(p.line_items), source: 'shopify', cart_at: Date.parse(p.updated_at) || 0 };
     const res = trackEvent(app, brandId, prof.id, { name: 'Started Checkout', value: money(p.total_price), dedupe_key: key, props });
     if (res.recorded) return 'checkout';
     // Later updates fill in what the first one lacked (often the cart link) and keep the cart current. Reminders already
@@ -287,6 +304,16 @@ export function applyWebhook(app, brandId, topic, p) {
     const fill = (have) => {
       const out = { ...have };
       for (const [k, v] of Object.entries(props)) if (v !== '' && v != null && !(k === 'item_count' && v === 0) && (have[k] === '' || have[k] == null || (k === 'item_count' && have[k] === 0))) out[k] = v;
+      // Shopify's own recovery link, if it ever arrives, replaces the store-cart stand-in.
+      const cur = have.checkout_url;
+      if (props.checkout_url && !fallback(props.checkout_url) && (!cur || fallback(cur))) out.checkout_url = props.checkout_url;
+      // The cart itself (items, count, total and the stand-in link) follows the newest update that lists it, judged by
+      // Shopify's own updated_at, so a late older delivery can't put back an old cart. An emptied cart counts too.
+      if (Array.isArray(p.line_items) && props.cart_at >= (Number(have.cart_at) || 0)) {
+        out.items = props.items; out.item_count = props.item_count; out.cart_at = props.cart_at;
+        if (props.total != null) out.total = props.total;
+        if (fallback(props.checkout_url) && (!cur || fallback(cur))) out.checkout_url = props.checkout_url;
+      }
       return out;
     };
     const merged = fill(old);

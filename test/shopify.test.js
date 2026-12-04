@@ -213,7 +213,7 @@ test('checkouts and orders become events: the abandoned checkout reminder starts
     await t.hook('checkouts/update', checkout, { id: 'w2' });
     const ev = t.app.db.all(`SELECT * FROM events WHERE name = 'Started Checkout'`);
     assert.equal(ev.length, 1);
-    assert.deepEqual(JSON.parse(ev[0].props), { checkout_url: checkout.abandoned_checkout_url, total: 42, currency: 'USD', items: '2 x Fig candle, Wick trimmer', item_count: 3, source: 'shopify' });
+    assert.deepEqual(JSON.parse(ev[0].props), { checkout_url: checkout.abandoned_checkout_url, total: 42, currency: 'USD', items: '2 x Fig candle, Wick trimmer', item_count: 3, source: 'shopify', cart_at: 0 });
     const p = t.app.db.get(`SELECT * FROM profiles WHERE email = 'buyer@example.com'`);
     assert.equal(p.status, 'subscribed');
     assert.equal(p.first_name, 'Bea');
@@ -245,7 +245,8 @@ test('checkouts and orders become events: the abandoned checkout reminder starts
     // The one event and the reminder already under way both pick up the link; the name comes from the shipping address.
     await t.hook('checkouts/update', { token: 'ck4', email: 'guest@example.com', buyer_accepts_marketing: true, total_price: '9.00', currency: 'USD', line_items: [{ title: 'Cart candle', quantity: 1 }] });
     const started = t.app.db.get(`SELECT * FROM events WHERE name = 'Started Checkout' AND dedupe_key = 'shopify:checkout:ck4'`);
-    assert.equal(JSON.parse(started.props).checkout_url, '');
+    // No recovery link yet, and a line without a variant id: the plain store cart page stands in.
+    assert.equal(JSON.parse(started.props).checkout_url, 'https://candle-shop.myshopify.com/cart');
     const later = { token: 'ck4', email: 'guest@example.com', buyer_accepts_marketing: true, abandoned_checkout_url: 'https://candle-shop.myshopify.com/checkouts/ck4/recover',
       total_price: '9.00', currency: 'USD', shipping_address: { first_name: 'Gil', last_name: 'Guest' }, line_items: [{ title: 'Cart candle', quantity: 1 }] };
     assert.equal((await (await t.hook('checkouts/update', later)).json()).did, 'checkout updated');
@@ -264,6 +265,32 @@ test('checkouts and orders become events: the abandoned checkout reminder starts
     // An update with less in it does not wipe what is already there.
     await t.hook('checkouts/update', { token: 'ck4', email: 'guest@example.com' });
     assert.equal(JSON.parse(t.app.db.get('SELECT props FROM events WHERE id = ?', started.id).props).checkout_url, later.abandoned_checkout_url);
+    // With variant ids, the stand-in refills the cart with the same items; a stray quantity falls back to the plain cart.
+    await t.hook('checkouts/update', { token: 'ck6', email: 'refill@example.com', line_items: [{ title: 'Fig candle', variant_id: 4411, quantity: 2 }, { title: 'Wick trimmer', variant_id: 4412, quantity: 1 }] });
+    assert.equal(JSON.parse(t.app.db.get(`SELECT props FROM events WHERE dedupe_key = 'shopify:checkout:ck6'`).props).checkout_url, 'https://candle-shop.myshopify.com/cart/4411:2,4412:1');
+    await t.hook('checkouts/update', { token: 'ck7', email: 'refill@example.com', line_items: [{ title: 'Fig candle', variant_id: 4411, quantity: 0 }] });
+    assert.equal(JSON.parse(t.app.db.get(`SELECT props FROM events WHERE dedupe_key = 'shopify:checkout:ck7'`).props).checkout_url, 'https://candle-shop.myshopify.com/cart');
+    // A later update with the full item list, or changed quantities, refreshes the stand-in.
+    const ck6 = () => JSON.parse(t.app.db.get(`SELECT props FROM events WHERE dedupe_key = 'shopify:checkout:ck6'`).props);
+    await t.hook('checkouts/update', { token: 'ck6', email: 'refill@example.com', updated_at: '2026-12-04T10:05:00Z', line_items: [{ title: 'Fig candle', variant_id: 4411, quantity: 3 }] });
+    assert.equal(ck6().checkout_url, 'https://candle-shop.myshopify.com/cart/4411:3');
+    assert.equal(ck6().items, '3 x Fig candle');
+    assert.equal(ck6().item_count, 3);
+    // An older update delivered late does not put the old cart back.
+    await t.hook('checkouts/update', { token: 'ck6', email: 'refill@example.com', updated_at: '2026-12-04T10:01:00Z', line_items: [{ title: 'Fig candle', variant_id: 4411, quantity: 1 }] });
+    assert.equal(ck6().checkout_url, 'https://candle-shop.myshopify.com/cart/4411:3');
+    // An update with no items keeps the link it has.
+    await t.hook('checkouts/update', { token: 'ck6', email: 'refill@example.com' });
+    assert.equal(ck6().checkout_url, 'https://candle-shop.myshopify.com/cart/4411:3');
+    // An emptied cart links to the plain cart page and lists nothing.
+    await t.hook('checkouts/update', { token: 'ck6', email: 'refill@example.com', updated_at: '2026-12-04T10:09:00Z', line_items: [] });
+    assert.equal(ck6().checkout_url, 'https://candle-shop.myshopify.com/cart');
+    assert.equal(ck6().item_count, 0);
+    // Personalized or subscription items can't ride in the link, so the plain cart page is used.
+    await t.hook('checkouts/update', { token: 'ck8', email: 'refill@example.com', line_items: [{ title: 'Name candle', variant_id: 4413, quantity: 1, properties: [{ name: 'Engraving', value: 'Mo' }] }] });
+    assert.equal(JSON.parse(t.app.db.get(`SELECT props FROM events WHERE dedupe_key = 'shopify:checkout:ck8'`).props).checkout_url, 'https://candle-shop.myshopify.com/cart');
+    await t.hook('checkouts/update', { token: 'ck9', email: 'refill@example.com', line_items: [{ title: 'Candle club', variant_id: 4414, quantity: 1, selling_plan_allocation: { selling_plan: { id: 7 } } }] });
+    assert.equal(JSON.parse(t.app.db.get(`SELECT props FROM events WHERE dedupe_key = 'shopify:checkout:ck9'`).props).checkout_url, 'https://candle-shop.myshopify.com/cart');
   } finally { await t.close(); }
 });
 
