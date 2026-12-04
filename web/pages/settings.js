@@ -394,16 +394,16 @@ function shopifyCard(d, redraw) {
     h('p', { class: 'muted', style: { margin: 0 } }, 'Bring in your customers, and send emails when someone orders or leaves a cart. Takes about 10 minutes, once.'),
     st?.error ? h('p', { class: 'note bad', style: { margin: 0 } }, st.error) : null,
     h('ol', { style: { margin: 0, paddingLeft: '20px', lineHeight: 1.7 } },
-      h('li', {}, 'In your Shopify admin, open Settings, then Apps, then Develop apps, and create an app in Shopify\'s Dev Dashboard. Make it from the same account that owns the store.'),
+      h('li', {}, 'Go to dev.shopify.com and sign in with the account that owns the store. Open Apps, then Create app, then Start from Dev Dashboard.'),
       h('li', {}, 'In the app\'s settings, paste these two addresses, and turn off embedding in the Shopify admin:',
         h('div', { class: 'stack', style: { gap: '6px', margin: '6px 0' } }, copyRow('App URL', d.setup.app_url), copyRow('Redirect URL', d.setup.redirect_url))),
       h('li', {}, 'Give it these access scopes: ', h('code', {}, d.setup.scopes), '.'),
-      h('li', {}, 'Release the version, choose Custom distribution, enter your store, and install the app with the link Shopify gives you.'),
-      h('li', {}, 'Paste the app\'s Client ID and secret below, then press Connect.')),
+      h('li', {}, "Press Release. Then open the app's Settings, and under Access requests, Protected customer data, allow customer data, names and email."),
+      h('li', {}, "Paste the app's Client ID and secret below and press Connect. Shopify asks you to approve; that installs it.")),
     !owner ? h('p', { class: 'muted' }, 'Only the owner can connect a store.') : [
-      field('Store address', input(v.shop, (x) => { v.shop = x; }, { placeholder: 'your-store.myshopify.com' })),
+      field('Shopify store', input(v.shop, (x) => { v.shop = x; }, { placeholder: 'your-store.myshopify.com', autocomplete: 'off', spellcheck: 'false' })),
       h('div', { class: 'grid cols-2' },
         field('Client ID', input(v.client_id, (x) => { v.client_id = x.trim(); }, { autocomplete: 'off' })),
-        field('Secret', input('', (x) => { v.client_secret = x.trim(); }, { type: 'password', autocomplete: 'off', placeholder: st?.has_secret ? 'Saved. Paste again to change it.' : '' }))),
+        field('Secret', input('', (x) => { v.client_secret = x.trim(); }, { type: 'password', autocomplete: 'new-password', placeholder: st?.has_secret ? 'Saved. Paste again to change it.' : '' }))),
       h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: connect }, 'Connect Shopify'))]);
 }
