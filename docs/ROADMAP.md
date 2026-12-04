@@ -63,6 +63,23 @@ Built in phases so each one can be checked before the next starts. Status words:
 | Message retention / pruning | Later | every sent email's HTML is kept |
 | SMS, push, on-site popups, product feeds | Out of scope | email only |
 
+## Shopify sync (0.5, 2026-12-04)
+
+Checked live on 2026-12-04 against a Shopify development store connected to a test brand in test mode.
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Connect a store with the owner's own Shopify app (OAuth), tokens renewed on their own | Done | `test/shopify.test.js`; connected live |
+| Import customers, with Shopify's email consent | Done | live: test customers imported |
+| Shopify opt-in and opt-out carried over | Done | live: a customer subscribed, then unsubscribed in Shopify admin; both arrived within seconds |
+| Orders become "Placed Order" (total, items, order number) | Done | live: orders #1002 and #1003 |
+| Checkouts with an email become "Started Checkout" once | Done | live: two test checkouts |
+| Cart link in the reminder | Done | Shopify sends no recovery link while a checkout is open, so the link is the store's cart refilled with the same items (plain cart page for personalized or subscription items). Live: the link opened checkout with the same items |
+| Shopper's name on a checkout | Done | arrives once the shopper enters a delivery address; before that the email falls back to "there" |
+| Ready-made "Abandoned checkout" automation stops when the order comes in | Done | live: the reminder ended with "did Placed Order" and sent nothing |
+| Shopify's "email me" box at checkout | Not available | Shopify reports it as unticked during checkout; the real answer only comes with the order |
+| Approval for other people's stores (Shopify app review for protected customer data) | Next | the development store needs no review; real shops do |
+
 ## Phase 4: public source release
 
 | Item | Status |

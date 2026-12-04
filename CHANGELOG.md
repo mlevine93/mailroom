@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4 (2026-12-04)
+
+- An automation stops the moment its "stops when" event arrives (for example "Placed Order" on a cart reminder), and anything it had waiting is skipped. Before, it stopped at its next step, so a person who had just ordered showed as still in the reminder for up to an hour. No email was sent either way.
+- Roadmap: Shopify sync, with what was checked live on a development store.
+
 ## 0.5.3 (2026-12-04)
 
 - Shopify cart reminders now always have a link. Shopify sends no recovery link while a checkout is open, so "Started Checkout" links to the store's cart, refilled with the same items (`/cart/<variant>:<quantity>,...`). Personalized or subscription items, or a link past 2,048 bytes, get the plain cart page. If Shopify's own recovery link ever arrives, it replaces this.

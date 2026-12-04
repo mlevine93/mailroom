@@ -100,13 +100,36 @@ export function trackEvent(app, brandId, profileId, { name, props = {}, value = 
   const p = props && typeof props === 'object' && !Array.isArray(props) ? props : {};
   const json = JSON.stringify(p);
   if (json.length > 16000) throw Object.assign(new Error('The event details are too large (16,000 characters at most).'), { status: 400 });
-  const r = app.db.run(
-    'INSERT OR IGNORE INTO events(brand_id, profile_id, name, props, value, ts, dedupe_key) VALUES(?,?,?,?,?,?,?)',
-    brandId, profileId, n, json, value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value),
-    when, dedupe_key ? String(dedupe_key).slice(0, 200) : null);
-  if (Number(r.changes) === 0) return { recorded: false };
+  // The event and the automations it ends are saved together, so a crash can't leave a stopped run with mail still queued.
+  const id = app.db.tx(() => {
+    const r = app.db.run(
+      'INSERT OR IGNORE INTO events(brand_id, profile_id, name, props, value, ts, dedupe_key) VALUES(?,?,?,?,?,?,?)',
+      brandId, profileId, n, json, value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value),
+      when, dedupe_key ? String(dedupe_key).slice(0, 200) : null);
+    if (Number(r.changes) === 0) return null;
+    const eid = Number(r.lastInsertRowid);
+    exitOn(app, profileId, n, eid, when);
+    return eid;
+  });
+  if (id == null) return { recorded: false };
   if (trigger) triggerFlows(app, brandId, profileId, { type: 'event', name: n, props: p });
-  return { recorded: true, id: Number(r.lastInsertRowid) };
+  return { recorded: true, id };
+}
+
+// An automation whose "stops when" event just happened ends now, with what it had waiting, instead of at its next step.
+// The rule is the sender's own (hasExited): an event recorded after the one that started the run, or after the run began.
+// Runs this same event starts are created afterwards, so they are not touched.
+function exitOn(app, profileId, name, eventId, when) {
+  const runs = app.db.all(`SELECT r.id, r.context, r.started_at, f.exit_event FROM flow_runs r JOIN flows f ON f.id = r.flow_id
+    WHERE r.profile_id = ? AND r.status = 'active' AND f.exit_event = ?`, profileId, name);
+  const now = app.now();
+  for (const run of runs) {
+    const after = parse(run.context, {})._eid;
+    if (after != null ? !(eventId > Number(after)) : !(when > run.started_at)) continue;
+    const reason = `did "${run.exit_event}"`;
+    app.db.run(`UPDATE flow_runs SET status = 'exited', exit_reason = ?, finished_at = ?, step_id = NULL, next_at = NULL WHERE id = ?`, reason, now, run.id);
+    app.db.run(`UPDATE messages SET status = 'skipped', reason = ? WHERE run_id = ? AND status = 'queued'`, reason, run.id);
+  }
 }
 
 // Stop anything still on its way to this person.

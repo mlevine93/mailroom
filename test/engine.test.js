@@ -120,9 +120,17 @@ test('event flow: filter, context tags, re-entry, exit event, dedupe', async () 
   t.advance(DAY);
   trackEvent(t.app, t.brandId, p.id, { name: 'Package Shipped', props: { child: 'Max' } });
   t.advance(60e3); trackEvent(t.app, t.brandId, p.id, { name: 'Cancelled' });
+  // It ends the moment the event arrives, not an hour later when its next step comes due.
+  assert.deepEqual({ ...t.app.db.get('SELECT status, exit_reason, next_at FROM flow_runs ORDER BY id DESC') }, { status: 'exited', exit_reason: 'did "Cancelled"', next_at: null });
   t.advance(HOUR); await t.run();
   assert.equal(t.sent.length, 1);
   assert.equal(t.app.db.get('SELECT status, exit_reason FROM flow_runs ORDER BY id DESC').status, 'exited');
+  // A "Cancelled" from before a run began does not end it: a new shipment runs as normal.
+  t.advance(DAY);
+  trackEvent(t.app, t.brandId, p.id, { name: 'Package Shipped', props: { child: 'Max', item: 'Letter 4' } });
+  assert.equal(t.app.db.get('SELECT status FROM flow_runs ORDER BY id DESC').status, 'active');
+  await t.run(); t.advance(HOUR); await t.run();
+  assert.equal(t.sent.length, 2);
 });
 
 test('consent: no-consent and unsubscribed people never get marketing; unsubscribe cancels what is queued', async () => {
