@@ -51,8 +51,17 @@ export async function settingsPage(args = []) {
   function drawProvider() {
     const p = P[pv.provider];
     if (pv.provider === 'smtp' && !pv.provider_config.secure) pv.provider_config.secure = 'tls';
+    const pick = (x) => { pv.provider = x; pv.provider_config = x === b.provider ? { ...b.provider_config } : {}; drawProvider(); };
+    // Included sending, when this copy offers it, comes first; bringing your own service sits in its own group.
+    const own = Object.entries(P).filter(([, x]) => !x.managed);
+    const serviceSelect = h('select', { onchange: (e) => pick(e.target.value), 'aria-label': 'Service' },
+      h('option', { value: 'none', selected: pv.provider === 'none' }, 'None yet (test mode only)'),
+      P.managed ? h('option', { value: 'managed', selected: pv.provider === 'managed' }, 'Own Your Email sends it for you (included, recommended)') : null,
+      h('optgroup', { label: 'Use my own sending service' }, own.map(([k, x]) => h('option', { value: k, selected: pv.provider === k }, x.label))));
+    const managedHere = pv.provider === 'managed';
     fill(provBox, ...[
-      field('Service', select([['none', 'None yet (test mode only)'], ...Object.entries(P).map(([k, x]) => [k, x.label])], pv.provider, (x) => { pv.provider = x; pv.provider_config = x === b.provider ? { ...b.provider_config } : {}; drawProvider(); })),
+      field('Service', serviceSelect),
+      managedHere ? managedPanel() : null,
       pv.provider === 'resend' ? h('div', { class: 'note' }, h('b', {}, 'Five steps, about 15 minutes:'), h('ol', { style: { margin: '6px 0 0', paddingLeft: '20px' } },
         h('li', {}, 'Make a free account at ', h('a', { href: 'https://resend.com/signup', target: '_blank', rel: 'noopener' }, 'resend.com'), '.'),
         h('li', {}, 'In Resend, open ', h('a', { href: 'https://resend.com/domains', target: '_blank', rel: 'noopener' }, 'Domains'), ', add your domain (a subdomain such as mail.yourbusiness.com is safest), and copy the records it shows.'),
@@ -74,7 +83,83 @@ export async function settingsPage(args = []) {
           const r = await api('POST', B('/test-send'), { to: state.email, marketing: false, content: { subject: `It works: ${b.name} can send email`, mode: 'blocks', blocks: [{ type: 'text', text: 'This is a test from your own email app. If you are reading it in your inbox, sending is set up correctly.' }] } });
           if (r.message.status === 'sent') toast(`Sent to ${state.email}. Check your inbox (and the spam folder, the first time).`); else toast(`It did not send: ${r.message.reason}`, true);
         }) }, 'Send me a test email') : null,
-        h('button', { class: 'btn primary', onclick: act(async () => { const sent = JSON.stringify(pv); await api('PATCH', B(''), pv); snap.pv = sent; toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
+        managedHere && b.provider !== 'managed' ? null : h('button', { class: 'btn primary', onclick: act(async () => { const sent = JSON.stringify(pv); await api('PATCH', B(''), pv); snap.pv = sent; toast('Sending settings saved.'); await reload(); }) }, 'Save sending settings'))].filter(Boolean));
+  }
+
+  // Included sending: one address in, DNS records out, a check, then "Ready to send". No account or key to paste.
+  const mBox = h('div', { class: 'stack' });
+  let mState = null;
+  function managedPanel() {
+    if (!mState) api('GET', B('/managed-domain')).then((r) => { mState = r; drawManaged(); }).catch((e) => { fill(mBox, h('div', { class: 'note bad' }, e.message)); });
+    else drawManaged();
+    return mBox;
+  }
+  function drawManaged() {
+    const limit = num(mState.limit || 0);
+    // The shared address: ready the moment the brand exists. Nothing to set up, ever.
+    if (mState.shared) {
+      fill(mBox,
+        h('div', { class: 'row' }, h('b', { class: 'grow' }, mState.from_email), mState.paused ? h('span', { class: 'pill bad' }, 'Paused') : h('span', { class: 'pill good' }, 'Ready to send')),
+        mState.paused ? h('div', { class: 'note bad' }, mState.paused) : null,
+        h('p', { class: 'muted', style: { margin: 0 } }, 'Your emails go out from this address with your business name on them. There is nothing to set up.'),
+        h('p', { style: { margin: 0 } }, mState.reply_to ? ['Replies go to ', h('b', {}, mState.reply_to), '. Change it under Brand.'] : h('b', {}, 'Add the address where replies should go under Brand (your own email is fine).')),
+        h('small', { class: 'muted' }, `${num(mState.sent_this_month || 0)} of ${limit} emails this month.`),
+        state.role === 'owner' && mState.paused ? h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: act(async () => {
+          await api('POST', B('/managed-shared/resume'), {}); mState = null; toast('Sending resumed.'); await loadBrands(); redraw();
+        }) }, 'Resume sending (owner)')) : null,
+        h('details', {}, h('summary', {}, 'Optional: send from your own web address instead'),
+          h('p', { class: 'muted' }, 'Only if you want emails to come from an address like hello@yourbusiness.com. It needs a few records added where your web address is managed. Most businesses never need this.'),
+          ownDomainForm()));
+      return;
+    }
+    if (!mState.domain) {
+      fill(mBox,
+        mState.shared_offer ? h('div', { class: 'note' }, h('b', {}, 'Easiest: '), `send from ${mState.shared_offer.address} with your business name on it. Ready right away, nothing to set up.`,
+          h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn primary', onclick: act(async () => {
+            await api('POST', B('/managed-shared'), {}); mState = null; toast('Ready to send.'); await loadBrands(); redraw();
+          }) }, 'Use this address'))) : null,
+        mState.shared_offer ? h('details', {}, h('summary', {}, 'Or send from your own web address'), ownDomainForm()) : ownDomainForm());
+      return;
+    }
+    drawOwnDomain(limit);
+  }
+  function ownDomainForm() {
+    let address = b.from_email && !(mState.shared_offer && b.from_email.endsWith('@' + mState.shared_offer.domain)) ? b.from_email : '';
+    return h('div', { class: 'stack' },
+        field('Which address should your emails come from?', input(address, (x) => { address = x; }, { type: 'email', placeholder: 'hello@mail.yourbusiness.com' }),
+          'Use an address on your own domain. If you give yourbusiness.com, we set up mail.yourbusiness.com, so these emails stay apart from your everyday mail.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: act(async () => {
+          mState = await api('POST', B('/managed-domain'), { address });
+          toast('Set up. Now add the records below.');
+          await loadBrands(); redraw();
+        }) }, 'Set it up')));
+  }
+  function drawOwnDomain(limit) {
+    const ready = mState.status === 'verified';
+    fill(mBox,
+      h('div', { class: 'row' }, h('b', { class: 'grow' }, mState.domain), ready ? h('span', { class: 'pill good' }, 'Ready to send') : pill('dry', 'Waiting for DNS records')),
+      ready ? h('p', { class: 'muted', style: { margin: 0 } }, `Emails can go out from any address ending in @${mState.domain}.`) :
+        h('p', { style: { margin: 0 } }, 'Add these at the company where you bought your domain. It usually takes a few minutes, sometimes a few hours.'),
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Type'), h('th', {}, 'Name'), h('th', {}, 'Value'), h('th', {}, ''))),
+        h('tbody', {}, (mState.records || []).map((rec) => h('tr', {},
+          h('td', {}, rec.type + (rec.priority != null ? ` (priority ${rec.priority})` : '')),
+          h('td', {}, h('code', { style: { wordBreak: 'break-all' } }, rec.name), ' ', h('button', { class: 'btn small', onclick: () => copy(rec.name) }, 'Copy')),
+          h('td', {}, h('code', { style: { wordBreak: 'break-all' } }, rec.value)),
+          h('td', {}, h('button', { class: 'btn small', onclick: () => copy(rec.value) }, 'Copy')))))),
+      b.managed_usage ? h('small', { class: 'muted' }, `${num(b.managed_usage.sent)} of ${limit} emails this month.`) : null,
+      h('div', { class: 'row' },
+        ready ? null : h('button', { class: 'btn primary', onclick: act(async () => {
+          mState = await api('POST', B('/managed-domain/verify'), {});
+          toast(mState.status === 'verified' ? 'Verified. You are ready to send.' : 'Not found yet. DNS can take a while; check again in a few minutes.');
+          await loadBrands(); redraw();
+        }) }, 'Check again'),
+        h('div', { class: 'grow' }),
+        h('button', { class: 'btn danger small', onclick: act(async () => {
+          if (!(await confirmBox(`Remove ${mState.domain}?`, 'Emails stop going out until you set up sending again. The brand goes back to test mode.', { label: 'Remove', danger: true }))) return;
+          await api('DELETE', B('/managed-domain'));
+          mState = null; toast('Removed.');
+          await loadBrands(); redraw();
+        }) }, 'Remove')));
   }
   drawProvider();
 

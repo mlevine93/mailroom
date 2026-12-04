@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 (2026-12-03)
+
+**New**
+- Included sending. When the person running a copy sets `MANAGED_RESEND_KEY`, each brand can pick "Own Your Email sends it for you (included)" under Settings, Sending. The brand types the address it wants to send from, adds the DNS records shown (each with a Copy button), and presses "Check again" until it says "Ready to send". No Resend account or key on the brand's side.
+- Each brand sends only from its own verified domain. A domain already held by another sending account gets a plain message suggesting a different subdomain.
+- A monthly allowance per brand, 10,000 by default (`MANAGED_MONTHLY_LIMIT`). When it is used up, sending pauses with "This month's 10,000 included emails are used up. Sending resumes on the 1st." and picks up again on the 1st (UTC). Home shows "x of 10,000 emails this month".
+- Send right away from a shared address. With `MANAGED_SHARED_DOMAIN` set (for example send.ownyouremail.io), every new brand is ready to send at once from `<brand>@<shared domain>`, with replies going to the person who made it. No DNS on the brand's side. 1,000 emails a month by default (`MANAGED_SHARED_LIMIT`). A brand whose bounces pass 5% or spam reports pass 0.3% (after 50 sends in 30 days) is paused on its own until the owner resumes it. A brand can still move to its own domain under Settings, Sending.
+- Deleting a person keeps a blank record of the emails already sent, so the month's count and the bounce figures stay right; their address, the email, its bounce text and clicked links are removed.
+- One signed webhook for the whole copy, `/hooks/resend-managed` (`MANAGED_WEBHOOK_SECRET`), that routes bounces and spam reports to the right brand and ignores repeat deliveries.
+
+**Unchanged**
+- Without `MANAGED_RESEND_KEY` nothing changes: the option is hidden and self-hosted copies keep using their own Resend or SMTP account. No database change in this release.
+
 ## 0.3.2 (2026-12-02)
 
 **Fixed**

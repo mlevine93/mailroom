@@ -21,6 +21,20 @@ Free plans as of December 2026. They change, so check each provider's own page b
 
 Avoid your everyday mailbox for anything but tiny lists. Bulk mail from it can get the mailbox flagged, and then your normal email suffers too.
 
+## Included sending (hosted copies)
+
+On a copy where the person running it has turned on included sending, you can skip everything below. In Settings, Sending, pick **Own Your Email sends it for you (included)**:
+
+1. Type the address your emails should come from, such as `hello@mail.yourbusiness.com`. If you type a plain domain (`yourbusiness.com`), we use `mail.yourbusiness.com`, so marketing mail stays apart from your everyday email.
+2. Add the records shown at the company where you bought your domain. Each value has a Copy button. It usually takes a few minutes, sometimes a few hours.
+3. Press **Check again** until it says **Ready to send**, then go live.
+
+Each brand sends only from its own domain. The hosted plan includes 10,000 emails a month per brand; if they run out, sending pauses and picks up again on the 1st.
+
+**For the person running the copy:** set `MANAGED_RESEND_KEY` to a full-access Resend key, then add one webhook in Resend pointing at `https://<your address>/hooks/resend-managed` with the events `email.bounced` and `email.complained`, and put its signing secret in `MANAGED_WEBHOOK_SECRET`. `MANAGED_MONTHLY_LIMIT` (default 10000) and `MANAGED_REGION` (default `us-east-1`) are optional. A domain can belong to only one Resend account at a time, so a customer whose domain is already set up elsewhere has to use a different subdomain. Without `MANAGED_RESEND_KEY` the option does not appear. See [INSTALL.md](INSTALL.md#settings-reference).
+
+**The shared address (no DNS for customers, ever):** also set `MANAGED_SHARED_DOMAIN` to a subdomain you own, for example `send.ownyouremail.io`. Add it once to the same Resend account (`GET`/`POST /api/admin/shared-domain` as the owner shows and checks the records) and put those records in your own DNS. From then on every new brand is created ready to send from `<brand>@send.ownyouremail.io`, showing the brand's name, with replies going to the person who made it. Brands share that domain's reputation, so each gets `MANAGED_SHARED_LIMIT` emails a month (default 1000) and is paused automatically if its bounces or spam reports run high. A brand that wants its own address later can still add its own domain under Sending.
+
 ## Resend, step by step
 
 ### 1. Account and domain

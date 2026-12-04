@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { managedOn, svixValid, seenBefore } from './managed.js';
 import { fail, sendHtml, sendJson } from './http.js';
 import { enqueue } from './sender.js';
 import { parse } from './db.js';
@@ -383,25 +384,57 @@ catch(x){err.textContent=x.message;err.style.display='block';b.disabled=false;}}
     });
     if (!ok) fail(401, 'Bad webhook signature.');
     const d = body.data || {};
-    let msg = d.email_id ? db.get('SELECT * FROM messages WHERE provider_id = ? AND brand_id = ?', String(d.email_id), brand.id) : null;
+    let msg = d.email_id ? db.get(`SELECT * FROM messages WHERE provider_id = ? AND brand_id = ? AND provider != 'managed'`, String(d.email_id), brand.id) : null;
     if (!msg && d.email_id && db.get('SELECT 1 AS x FROM messages WHERE provider_id = ? AND brand_id != ?', String(d.email_id), brand.id)) return { ok: true, ignored: true };
     if (!msg) {
       // The report can arrive a moment before we have stored the service's id. Fall back to a recent email from this brand to that address.
       const addr = String(Array.isArray(d.to) ? d.to[0] : d.to || '').trim().toLowerCase();
-      if (addr) msg = db.get(`SELECT * FROM messages WHERE brand_id = ? AND to_email = ? AND status IN ('sent','sending') AND created_at >= ? ORDER BY id DESC LIMIT 1`, brand.id, addr, app.now() - 3 * 86400e3);
+      // Not for a brand on included sending: its in-flight mail has no service recorded yet and could be mistaken for its own.
+      if (addr && brand.provider !== 'managed') msg = db.get(`SELECT * FROM messages WHERE brand_id = ? AND to_email = ? AND status IN ('sent','sending') AND COALESCE(provider, '') != 'managed' AND created_at >= ? ORDER BY id DESC LIMIT 1`, brand.id, addr, app.now() - 3 * 86400e3);
     }
+    // A brand that just moved to included sending may still have its own service's email in flight: ask for the report again.
+    if (!msg && brand.provider === 'managed' && d.email_id && db.get(`SELECT 1 AS x FROM messages WHERE brand_id = ? AND status = 'sending' AND COALESCE(provider_id, '') = ''`, brand.id)) fail(503, 'Not ready yet; send it again.');
     // Only act on mail this brand sent. An event for another brand's message (shared sending account) is ignored here.
     if (!msg) return { ok: true, ignored: true };
+    applyResendEvent(app, brand.id, msg, body.type, d);
+    return { ok: true };
+  }, { public: true, limit: [1200, 60e3] });
+
+  // Included sending: one webhook for the whole sending account. Each event is matched to the email it is about by the
+  // sending service's id, and acts only on the brand that sent that email.
+  r.post('/hooks/resend-managed', ({ req, body }) => {
+    if (!managedOn(app) || !app.cfg.managed.webhookSecret) fail(404, 'Not found.');
+    if (!svixValid(app.cfg.managed.webhookSecret, req.headers, body.__raw || Buffer.alloc(0), app.now() / 1000)) fail(401, 'Bad webhook signature.');
+    const seenKey = 'managed:' + String(req.headers['svix-id']);
+    if (seenBefore(app, seenKey)) return { ok: true, repeat: true };
+    // If anything below fails, forget this delivery so the service's retry is acted on instead of skipped as a repeat.
+    try {
+      const d = body.data || {};
+      const msg = d.email_id ? db.get(`SELECT * FROM messages WHERE provider_id = ? AND provider = 'managed'`, String(d.email_id)) : null;
+      if (!msg) {
+        // The report can beat the sender to saving the service's id. While a send is still in flight, ask for it again later.
+        if (d.email_id && db.get(`SELECT 1 AS x FROM messages WHERE status = 'sending' AND COALESCE(provider_id, '') = ''`)) fail(503, 'Not ready yet; send it again.');
+        return { ok: true, ignored: true };
+      }
+      applyResendEvent(app, msg.brand_id, msg, body.type, d);
+      return { ok: true };
+    } catch (e) { app._svixSeen?.delete(seenKey); throw e; }
+  }, { public: true, limit: [3000, 60e3] });
+}
+
+// A bounce, spam report or delivery, recorded against one brand's own email.
+function applyResendEvent(app, brandId, msg, type, d) {
+  const { db } = app;
     const to = msg.to_email;
-    const record = (type) => { if (msg) db.run('INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,?,?)', msg.id, brand.id, type, app.now()); };
-    if (body.type === 'email.complained') { record('complaint'); if (to) suppress(app, brand.id, to, 'complaint'); }
-    else if (body.type === 'email.bounced') {
+    // A retried report (after a restart the in-memory repeat check is empty) is recorded once per email, so it cannot count twice.
+    const record = (what) => { if (!db.get('SELECT 1 AS x FROM message_events WHERE message_id = ? AND type = ?', msg.id, what)) db.run('INSERT INTO message_events(message_id, brand_id, type, ts) VALUES(?,?,?,?)', msg.id, brandId, what, app.now()); };
+    if (type === 'email.complained') { record('complaint'); if (to) suppress(app, brandId, to, 'complaint'); }
+    else if (type === 'email.bounced') {
       record('bounce');
       const kind = String(d.bounce?.type || '').toLowerCase();
       // Only a permanent failure blocks the address. A full inbox or a temporary error does not.
-      if (to && !/transient|temporary|soft/.test(kind)) suppress(app, brand.id, to, 'bounce');
-      if (msg) db.run(`UPDATE messages SET reason = ? WHERE id = ?`, 'bounced: ' + String(d.bounce?.message || kind || 'rejected by the receiving server').slice(0, 300), msg.id);
-    } else if (body.type === 'email.delivered') record('delivered');
-    return { ok: true };
-  }, { public: true, limit: [1200, 60e3] });
+      if (to && !/transient|temporary|soft/.test(kind)) suppress(app, brandId, to, 'bounce');
+      // An erased person's email keeps no bounce text, which can quote their address.
+      if (to) db.run(`UPDATE messages SET reason = ? WHERE id = ?`, 'bounced: ' + String(d.bounce?.message || kind || 'rejected by the receiving server').slice(0, 300), msg.id);
+    } else if (type === 'email.delivered') record('delivered');
 }

@@ -18,6 +18,7 @@ import { checkDomain } from './dns-check.js';
 import { RECIPES } from './recipes.js';
 import { exportBrand, importBrand } from './portable.js';
 import { canSeeBrand, grantBrand } from './accounts.js';
+import { managedOn, sharedOn, sharedAddress, sharedConfig, sharedPause, limitFor, listDomains, sendingDomain, createDomain, getDomain, verifyDomain, deleteDomain, sentThisMonth } from './managed.js';
 import { backupsDir, listBackups, runBackup, backupKeep, sendNewestBackup, backupLinkInfo, createBackupLink, cancelBackupLink } from './backup.js';
 
 const DAY = 86400e3;
@@ -41,7 +42,8 @@ function brandOut(app, b) {
   return {
     ...b, theme: themeOf(b), live: !!b.live, track_opens: !!b.track_opens, track_clicks: !!b.track_clicks,
     provider_config: shown, has_secret: secretKeys.some((k) => !!cfg[k]), has_webhook_secret: !!cfg.webhook_secret,
-    webhook_url: `${app.cfg.publicUrl}/hooks/${b.provider === 'none' ? 'resend' : b.provider}/${b.public_key}`,
+    webhook_url: `${app.cfg.publicUrl}/hooks/${b.provider === 'none' || b.provider === 'managed' ? 'resend' : b.provider}/${b.public_key}`,
+    ...(b.provider === 'managed' ? { managed_usage: { sent: sentThisMonth(app, b.id), limit: limitFor(app, app.secrets.decrypt(b.provider_config)) } } : {}),
     ...smsOut(app, b),
   };
 }
@@ -65,6 +67,19 @@ export function adminRoutes(r, app) {
   const { db } = app;
   const A = '/api/admin';
   const B = `${A}/b/:bid`;
+  // Put a brand on the shared address: its own <slug>@<shared domain>, replies to a real person's inbox.
+  const userEmail = (user) => (user?.user_id ? db.get('SELECT email FROM users WHERE id = ?', user.user_id)?.email : '') || '';
+  const useShared = (brandId, slug, user) => {
+    const cur = db.get('SELECT provider, provider_config FROM brands WHERE id = ?', brandId);
+    const old = cur?.provider === 'managed' ? app.secrets.decrypt(cur.provider_config) : {};
+    // Reports for mail sent through the brand's own account before the switch still arrive signed with its old secret.
+    const prior = cur && cur.provider !== 'none' ? app.secrets.decrypt(cur.provider_config) : {};
+    const next = old.shared ? old : { ...sharedConfig(slug), ...(prior.webhook_secret ? { webhook_secret: prior.webhook_secret } : {}) };
+    db.run('UPDATE brands SET provider = ?, provider_config = ?, from_email = ? WHERE id = ?', 'managed', app.secrets.encrypt(next), sharedAddress(app, slug), brandId);
+    const to = userEmail(user);
+    if (to) db.run(`UPDATE brands SET reply_to = ? WHERE id = ? AND reply_to = ''`, to, brandId);
+    audit(brandId, 'managed.shared_on', sharedAddress(app, slug));
+  };
   const own = (table, id, brandId) => db.get(`SELECT * FROM ${table} WHERE id = ? AND brand_id = ?`, Number(id) || 0, brandId) || fail(404, 'Not found.');
   const audit = (brandId, action, detail = '') => db.run('INSERT INTO audit(brand_id, action, detail, ts) VALUES(?,?,?,?)', brandId, action, str(detail, 500), app.now());
 
@@ -78,7 +93,8 @@ export function adminRoutes(r, app) {
       return { ...brandOut(app, b), stats: { people: s.people, subscribed: s.subscribed || 0, sent: m.sent || 0, dry: m.dry || 0, queued: m.queued || 0, failed: m.failed || 0, live_flows: flows } };
     }),
     sms_providers: Object.fromEntries(Object.entries(SMS_PROVIDERS).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret }])),
-    public_url: app.cfg.publicUrl, local: app.cfg.isLocal, providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret }])),
+    public_url: app.cfg.publicUrl, local: app.cfg.isLocal, providers: Object.fromEntries(Object.entries(PROVIDERS).filter(([, p]) => !p.managed || managedOn(app)).map(([k, p]) => [k, { label: p.label, fields: p.fields, secret: p.secret, managed: !!p.managed }])),
+    managed: managedOn(app) ? { limit: app.cfg.managed.limit, ...(sharedOn(app) ? { shared: { domain: app.cfg.managed.sharedDomain, limit: app.cfg.managed.sharedLimit } } : {}) } : null,
     default_theme: DEFAULT_THEME,
   }));
 
@@ -94,6 +110,8 @@ export function adminRoutes(r, app) {
       JSON.stringify(body.theme && typeof body.theme === 'object' ? body.theme : {}), 'pk_' + rand(15), app.now());
     db.run('INSERT INTO lists(brand_id, name, description, created_at) VALUES(?,?,?,?)', id, 'Newsletter', 'People who asked for email updates.', app.now());
     audit(id, 'brand.create', name);
+    // With a shared address on offer, a new brand can send at once: no DNS, no account. Replies go to whoever made it.
+    if (sharedOn(app) && !fromEmail) useShared(id, slug, user);
     grantBrand(app, user, id);
     return { brand: brandOut(app, db.get('SELECT * FROM brands WHERE id = ?', id)) };
   });
@@ -119,8 +137,13 @@ export function adminRoutes(r, app) {
       if (body[k] == null) continue;
       const e = normEmail(body[k]);
       if (e && !validEmail(e)) fail(400, `${k === 'from_email' ? 'The From address' : 'The reply-to address'} does not look right.`);
+      // Addresses on the shared domain belong to their brands: a brand may only use its own.
+      if (e && sharedOn(app) && e.split('@')[1] === app.cfg.managed.sharedDomain && (k === 'reply_to' || e !== sharedAddress(app, brand.slug))) {
+        fail(400, k === 'reply_to' ? 'Replies need to go to an inbox you read, such as your own email address.' : `On the shared address your From address is ${sharedAddress(app, brand.slug)}.`);
+      }
       next[k] = e;
     }
+    if (body.reply_to != null && !next.reply_to && brand.live && brand.provider === 'managed' && app.secrets.decrypt(brand.provider_config).shared) fail(400, 'Replies need somewhere to go while you are live. Enter your own email address.');
     if (next.logo_url && !/^https:\/\//i.test(next.logo_url)) fail(400, 'The logo must be an https:// image link so it shows in inboxes.');
     if (body.theme && typeof body.theme === 'object') next.theme = JSON.stringify(themeOf({ theme: { ...parse(brand.theme, {}), ...body.theme } }));
     if (body.rate_per_min != null) next.rate_per_min = Math.max(1, Math.min(600, Number(body.rate_per_min) || 30));
@@ -128,6 +151,12 @@ export function adminRoutes(r, app) {
     if (body.track_clicks != null) next.track_clicks = body.track_clicks ? 1 : 0;
     if (body.provider != null) {
       if (body.provider !== 'none' && !PROVIDERS[body.provider]) fail(400, 'Unknown sending service.');
+      if (body.provider === 'managed' && !managedOn(app)) fail(400, 'Unknown sending service.');
+      if (brand.provider === 'managed' && body.provider !== 'managed' && isPaused(brand.id)) fail(400, PAUSED_TEXT);
+      if (body.provider === 'managed' && brand.provider !== 'managed') fail(400, 'Set up your sending address first: enter it under "Own Your Email sends it for you".');
+      if (brand.provider === 'managed' && body.provider !== 'managed' && app.secrets.decrypt(brand.provider_config).domain_id) fail(400, 'Remove your included-sending domain first (the Remove button under it), then pick another service.');
+    }
+    if (body.provider != null && body.provider !== 'managed') {
       const old = brand.provider === body.provider ? app.secrets.decrypt(brand.provider_config) : {};
       const cfg = { ...(old.webhook_secret ? { webhook_secret: old.webhook_secret } : {}) };
       const p = PROVIDERS[body.provider];
@@ -198,6 +227,15 @@ export function adminRoutes(r, app) {
         if (next.provider === 'none' && next.sms_provider === 'none') fail(400, 'Connect a sending service before going live.');
         if (next.provider !== 'none' && !next.from_email) fail(400, 'Add a From address before going live.');
         if (next.provider !== 'none' && !next.postal_address) fail(400, 'Add your postal address before going live. Marketing email must show one.');
+        if (next.provider === 'managed' && app.secrets.decrypt(next.provider_config).shared) {
+          if (!sharedOn(app)) fail(400, 'The shared sending address is switched off on this copy. Set up your own address under Sending.');
+          if (String(next.from_email || '') !== sharedAddress(app, next.slug)) fail(400, `Your From address must be ${sharedAddress(app, next.slug)} before going live.`);
+          if (!next.reply_to) fail(400, 'Add the address where replies should go (your own email is fine), then go live.');
+        } else if (next.provider === 'managed') {
+          const m = app.secrets.decrypt(next.provider_config);
+          if (m.status !== 'verified') fail(400, 'Your sending domain is not verified yet. Add the DNS records shown under Sending, press "Check again", then go live.');
+          if (String(next.from_email || '').split('@')[1] !== m.domain) fail(400, `Your From address must end in @${m.domain} before going live.`);
+        }
         if (app.cfg.isLocal && !app.cfg.allowLocalLive) fail(400, 'This copy is running on your own computer, so unsubscribe links would not work for other people. Put it online (set PUBLIC_URL) before going live.');
       }
       next.live = body.live ? 1 : 0;
@@ -258,7 +296,7 @@ export function adminRoutes(r, app) {
         { key: 'identity', done: !!(brand.from_email && brand.postal_address), label: 'Add your From address and postal address', to: 'settings' },
         { key: 'people', done: p.total > 0, label: 'Bring in your people', to: 'people' },
         { key: 'flow', done: counts.flows > 0, label: 'Set up your first automation', to: 'flows' },
-        { key: 'provider', done: brand.provider !== 'none', label: 'Connect a sending service', to: 'settings' },
+        { key: 'provider', done: brand.provider !== 'none' && (brand.provider !== 'managed' || app.secrets.decrypt(brand.provider_config).shared || app.secrets.decrypt(brand.provider_config).status === 'verified'), label: 'Connect a sending service', to: 'settings' },
         { key: 'live', done: !!brand.live, label: 'Switch from test mode to live', to: 'settings' },
       ],
     };
@@ -346,7 +384,13 @@ export function adminRoutes(r, app) {
     db.tx(() => {
       // Their details go, but a "do not email me" must outlive the deletion, or a later import would sign them up again.
       if (p.status === 'unsubscribed') db.run('INSERT OR IGNORE INTO suppressions(brand_id, email, reason, ts) VALUES(?,?,?,?)', brand.id, p.email, 'unsubscribed', app.now());
-      db.run('DELETE FROM messages WHERE profile_id = ?', p.id); db.run('DELETE FROM profiles WHERE id = ?', p.id);
+      // Copies of their emails go. Sent mail keeps an empty row (no address, no content) so the month's count and
+      // the shared address's bounce and spam figures cannot be reset by deleting people.
+      db.run(`DELETE FROM messages WHERE profile_id = ? AND status NOT IN ('sent', 'sending')`, p.id);
+      // Clicked links can carry their address too, and old links stop recording anything new.
+      db.run("UPDATE message_events SET url = '' WHERE message_id IN (SELECT id FROM messages WHERE profile_id = ?)", p.id);
+      db.run(`UPDATE messages SET profile_id = NULL, to_email = '', to_phone = '', subject = '', html = '', text = '', reason = '', token = 'erased:' || lower(hex(randomblob(16))) WHERE profile_id = ?`, p.id);
+      db.run('DELETE FROM profiles WHERE id = ?', p.id);
     });
     audit(brand.id, 'profile.delete', `#${p.id}`);
     return { ok: true };
@@ -439,6 +483,126 @@ export function adminRoutes(r, app) {
     const ctx = contextFor(brand, sample, { unsubscribe_url: `${app.cfg.publicUrl}/u/sample`, event: body.sample_event && typeof body.sample_event === 'object' ? body.sample_event : {}, now: app.now() });
     return buildEmail(withSignatures(app, brand), cleanContent(body.content || {}), ctx, { marketing: body.marketing !== false });
   });
+  // ---- included sending: the brand's own domain on the install's sending account ----
+  const managedState = (cfg) => ({ domain: cfg.domain || '', status: cfg.status || '', records: cfg.records || [] });
+  const needManaged = () => { if (!managedOn(app)) fail(404, 'Not found.'); };
+  const saveManaged = (brandId, cfg, extra = {}) => {
+    db.run('UPDATE brands SET provider = ?, provider_config = ? WHERE id = ?', 'managed', app.secrets.encrypt(cfg), brandId);
+    if (extra.from_email) db.run('UPDATE brands SET from_email = ? WHERE id = ?', extra.from_email, brandId);
+  };
+  // A slow answer from the sending service is saved only if the brand still uses that same domain, re-read now.
+  const saveIfSame = (brandId, domainId, next) => {
+    const b = db.get('SELECT provider, provider_config FROM brands WHERE id = ?', brandId);
+    const cur = b?.provider === 'managed' ? app.secrets.decrypt(b.provider_config) : {};
+    if (cur.domain_id === domainId) saveManaged(brandId, { ...cur, status: next.status, records: next.records });
+  };
+  r.get(`${B}/managed-domain`, async ({ brand }) => {
+    needManaged();
+    const cfg = brand.provider === 'managed' ? app.secrets.decrypt(brand.provider_config) : {};
+    const sharedOffer = sharedOn(app) ? { domain: app.cfg.managed.sharedDomain, address: sharedAddress(app, brand.slug), limit: app.cfg.managed.sharedLimit } : null;
+    if (cfg.shared) {
+      const paused = !sharedOn(app) ? 'The shared sending address is switched off on this copy. Set up your own address below.' : sharedPause(app, brand.id, cfg);
+      return { domain: null, shared: true, from_email: sharedOn(app) ? sharedAddress(app, cfg.local) : brand.from_email, reply_to: brand.reply_to, limit: limitFor(app, cfg), sent_this_month: sentThisMonth(app, brand.id), paused, shared_offer: sharedOffer };
+    }
+    if (!cfg.domain_id) return { domain: null, limit: app.cfg.managed.limit, shared_offer: sharedOffer };
+    const d = await getDomain(app, cfg.domain_id);
+    const next = { ...cfg, status: d.status, records: d.records };
+    saveIfSame(brand.id, cfg.domain_id, next);
+    return { ...managedState(next), limit: app.cfg.managed.limit, sent_this_month: sentThisMonth(app, brand.id) };
+  });
+  // A paused brand stays on the shared address until the owner resumes it, so switching away and back cannot clear a pause.
+  const PAUSED_TEXT = 'Sending is paused for review. Ask the owner of this Own Your Email to resume it first.';
+  // Checks the saved pause and the live numbers, so a brand that just crossed the line cannot slip away before a send notices.
+  const isPaused = (brandId) => {
+    const b = db.get('SELECT provider, provider_config FROM brands WHERE id = ?', brandId);
+    if (b?.provider !== 'managed') return false;
+    const cfg = app.secrets.decrypt(b.provider_config);
+    return !!(cfg.paused || (cfg.shared && sharedOn(app) && sharedPause(app, brandId, cfg)));
+  };
+  const notPaused = (brand) => { if (isPaused(brand.id)) fail(400, PAUSED_TEXT); };
+  // One domain change per brand at a time, so two quick clicks cannot leave a domain nobody can remove.
+  const busy = new Set();
+  const oneAtATime = async (brandId, fn) => {
+    if (busy.has(brandId)) fail(409, 'A sending domain change is already under way. Wait a moment and refresh.');
+    busy.add(brandId);
+    try { return await fn(); } finally { busy.delete(brandId); }
+  };
+  r.post(`${B}/managed-domain`, ({ brand, body }) => oneAtATime(brand.id, async () => {
+    needManaged();
+    notPaused(brand);
+    if (brand.provider === 'managed' && app.secrets.decrypt(brand.provider_config).domain_id) fail(409, 'This brand already has a sending domain. Remove it first to use a different one.');
+    const want = sendingDomain(body.address || body.domain);
+    if (!want) fail(400, 'Enter the address your emails should come from, such as hello@mail.yourbusiness.com.');
+    const sd = app.cfg.managed.sharedDomain;
+    // Nothing under the install's own web address: that would let one brand send in Own Your Email's name.
+    const root = sd ? (sd.split('.').length >= 3 ? sd.split('.').slice(1).join('.') : sd) : '';
+    if (root && (want.domain === root || want.domain.endsWith('.' + root))) fail(400, 'That domain belongs to Own Your Email. Enter an address on your own web address, such as hello@mail.yourbusiness.com.');
+    const d = await createDomain(app, want.domain);
+    // A pause saved while the sending service was answering wins: undo the new domain instead of erasing the pause.
+    if (isPaused(brand.id)) { await deleteDomain(app, d.id).catch(() => {}); fail(400, PAUSED_TEXT); }
+    // Reports for mail sent before the switch still arrive signed with the brand's old secret.
+    const before = db.get('SELECT provider, provider_config FROM brands WHERE id = ?', brand.id);
+    const oldSecret = before.provider !== 'none' && before.provider_config ? app.secrets.decrypt(before.provider_config).webhook_secret : '';
+    const cfg = { domain_id: d.id, domain: d.name, status: d.status, records: d.records, ...(oldSecret ? { webhook_secret: oldSecret } : {}) };
+    saveManaged(brand.id, cfg, { from_email: want.from });
+    audit(brand.id, 'managed.domain_added', d.name);
+    return { ...managedState(cfg), from_email: want.from || brand.from_email, limit: app.cfg.managed.limit };
+  }), { limit: [20, 3600e3] });
+  r.post(`${B}/managed-shared`, ({ brand, user }) => {
+    if (!sharedOn(app)) fail(404, 'Not found.');
+    if (brand.provider === 'managed' && app.secrets.decrypt(brand.provider_config).domain_id) fail(409, 'Remove your own sending domain first (the Remove button under it), then switch to the shared address.');
+    useShared(brand.id, brand.slug, user);
+    return { ok: true, from_email: sharedAddress(app, brand.slug) };
+  });
+  // The install's owner looked at a paused brand and lets it send again; bounces and reports are counted afresh from now.
+  r.post(`${B}/managed-shared/resume`, ({ brand }) => {
+    const cfg = brand.provider === 'managed' ? app.secrets.decrypt(brand.provider_config) : {};
+    if (!cfg.shared) fail(400, 'This brand is not on the shared address.');
+    const { paused, paused_at, ...rest } = cfg;
+    db.run('UPDATE brands SET provider_config = ? WHERE id = ?', app.secrets.encrypt({ ...rest, cleared_at: app.now() }), brand.id);
+    // Mail held by the pause goes on the next tick instead of waiting out its hold.
+    db.run(`UPDATE messages SET send_after = ?, reason = '' WHERE brand_id = ? AND status = 'queued' AND reason LIKE 'waiting: Sending is paused%'`, app.now(), brand.id);
+    audit(brand.id, 'managed.shared_resumed');
+    return { ok: true };
+  }, { owner: true });
+  // The owner's one-time setup of the shared domain on the install's sending account: shows the DNS records to add once.
+  r.get(`${A}/shared-domain`, async () => {
+    if (!sharedOn(app)) fail(404, 'Not found.');
+    const name = app.cfg.managed.sharedDomain;
+    const list = await listDomains(app);
+    const found = list.find((d) => d.name === name);
+    return found ? await getDomain(app, found.id) : { name, status: 'not_added', records: [] };
+  }, { owner: true });
+  r.post(`${A}/shared-domain`, async () => {
+    if (!sharedOn(app)) fail(404, 'Not found.');
+    const name = app.cfg.managed.sharedDomain;
+    const found = (await listDomains(app)).find((d) => d.name === name);
+    const d = found ? await verifyDomain(app, found.id) : await createDomain(app, name);
+    audit(null, 'managed.shared_domain', `${name} ${d.status}`);
+    return d;
+  }, { owner: true, limit: [30, 3600e3] });
+  r.post(`${B}/managed-domain/verify`, async ({ brand }) => {
+    needManaged();
+    const cfg = brand.provider === 'managed' ? app.secrets.decrypt(brand.provider_config) : {};
+    if (!cfg.domain_id) fail(400, 'There is no sending domain to check yet.');
+    const d = await verifyDomain(app, cfg.domain_id);
+    const next = { ...cfg, status: d.status, records: d.records };
+    saveIfSame(brand.id, cfg.domain_id, next);
+    return { ...managedState(next), limit: app.cfg.managed.limit };
+  }, { limit: [60, 3600e3] });
+  r.delete(`${B}/managed-domain`, ({ brand }) => oneAtATime(brand.id, async () => {
+    needManaged();
+    notPaused(brand);
+    // Only included sending is removed here; a brand that has since moved to its own service is left alone.
+    if (brand.provider !== 'managed') fail(409, 'This brand no longer uses included sending. Refresh the page.');
+    const cfg = app.secrets.decrypt(brand.provider_config);
+    if (cfg.domain_id) await deleteDomain(app, cfg.domain_id);
+    // With no way to send, the brand goes back to test mode (unless texts still have their own service).
+    db.run(`UPDATE brands SET provider = 'none', provider_config = '', live = CASE WHEN sms_provider = 'none' THEN 0 ELSE live END WHERE id = ? AND provider = 'managed'`, brand.id);
+    if (cfg.domain) audit(brand.id, 'managed.domain_removed', cfg.domain);
+    return { ok: true };
+  }));
+
   r.post(`${B}/test-send`, async ({ brand, body }) => {
     const to = normEmail(body.to);
     if (!validEmail(to)) fail(400, 'Enter the address to send the test to.');

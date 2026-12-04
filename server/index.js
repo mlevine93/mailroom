@@ -15,6 +15,7 @@ import { tickSender, recoverInterrupted, pruneBodies } from './sender.js';
 import { normEmail, validEmail } from './audience.js';
 import { accountRoutes, canSeeBrand } from './accounts.js';
 import { tickBackup, lastBackupAt } from './backup.js';
+import { managedConfig } from './managed.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SESSION_MS = 30 * 86400e3;
@@ -63,6 +64,8 @@ export function loadConfig(env = process.env) {
     tickMs: Number(env.TICK_MS) || 5000,
     // A copy of the data is taken once a day into <data folder>/backups, and the newest few are kept.
     backupDaily: String(env.BACKUP_DAILY || '').trim().toLowerCase() !== 'off',
+    // Included sending through the install's own Resend account (hosted plans). Absent unless MANAGED_RESEND_KEY is set.
+    managed: managedConfig(env),
     backupKeep: Number(env.BACKUP_KEEP) >= 1 && Number(env.BACKUP_KEEP) <= 60 ? Math.floor(Number(env.BACKUP_KEEP)) : 7,
   };
 }

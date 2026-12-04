@@ -8,10 +8,13 @@ import { isSuppressed, trackEvent, smsUnsubscribe, smsOptedOut } from './audienc
 import { SMS_PROVIDERS, renderSms, quietUntil, smsSettings, normPhone, DEAD_NUMBER_CODES } from './sms.js';
 import { sendResend } from './providers/resend.js';
 import { sendSmtp } from './providers/smtp.js';
+import { managedBlock, managedSendConfig } from './managed.js';
 
 export const PROVIDERS = {
   resend: { label: 'Resend', fields: ['api_key'], secret: ['api_key'], send: sendResend },
   smtp: { label: 'SMTP (Google Workspace, Fastmail, any mail host)', fields: ['host', 'port', 'secure', 'user', 'pass'], secret: ['pass'], send: sendSmtp },
+  // Included sending: the install's own Resend account. Only offered when the install sets MANAGED_RESEND_KEY.
+  managed: { label: 'Own Your Email sends it for you (included)', fields: [], secret: [], send: sendResend, managed: true },
 };
 
 export function enqueue(app, m) {
@@ -174,6 +177,32 @@ async function deliver(app, msg) {
     db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ?`, `unknown sending service "${plan.brand.provider}"`, msg.id);
     return 'fail';
   }
+  // Included sending: the domain must be verified and the brand's own, and the month's allowance not used up.
+  let sendCfg = null;
+  if (plan.brand.provider === 'managed') {
+    const block = managedBlock(app, plan.brand, app.secrets.decrypt(plan.brand.provider_config));
+    if (block) {
+      if (block.fail || msg.kind === 'test') {
+        db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ? AND status = 'queued'`, block.reason, msg.id);
+        return 'fail';
+      }
+      db.run(`UPDATE messages SET reason = ?, send_after = ? WHERE id = ? AND status = 'queued'`, 'waiting: ' + block.reason, block.until, msg.id);
+      return 'hold';
+    }
+    sendCfg = managedSendConfig(app);
+    // On the shared address, replies always go to the brand's own inbox: never into the shared domain, never nowhere.
+    if (app.secrets.decrypt(plan.brand.provider_config).shared) {
+      const sd = app.cfg.managed.sharedDomain;
+      const onShared = (a) => String(a || '').toLowerCase().split('@')[1] === sd;
+      if (onShared(plan.replyTo)) plan.replyTo = '';
+      if (!plan.replyTo && (!plan.brand.reply_to || onShared(plan.brand.reply_to))) {
+        const why = 'Add the address where replies should go (Settings, Brand) so people can answer you.';
+        if (msg.kind === 'test') { db.run(`UPDATE messages SET status = 'failed', reason = ? WHERE id = ? AND status = 'queued'`, why, msg.id); return 'fail'; }
+        db.run(`UPDATE messages SET reason = ?, send_after = ? WHERE id = ? AND status = 'queued'`, 'waiting: ' + why, app.now() + 15 * 60e3, msg.id);
+        return 'hold';
+      }
+    }
+  }
   // Claim the row before the network call. If the process dies mid-send the row stays "sending" and is never retried blindly.
   const claimed = db.run(`UPDATE messages SET status = 'sending', subject = ?, html = ?, text = ?, attempts = attempts + 1 WHERE id = ? AND status = 'queued'`,
     plan.subject, plan.html, plan.text, msg.id);
@@ -182,11 +211,16 @@ async function deliver(app, msg) {
   if (w) w.count++;
   let res;
   try {
-    res = await deadline(provider.send(app.secrets.decrypt(plan.brand.provider_config), {
+    res = await deadline(provider.send(sendCfg || app.secrets.decrypt(plan.brand.provider_config), {
       from: fromHeader(plan.brand, plan.fromName), to: msg.to_email, replyTo: plan.replyTo || plan.brand.reply_to || '',
       subject: plan.subject, html: plan.html, text: plan.text, headers: plan.headers, idempotencyKey: msg.token,
     }));
   } catch (e) {
+    // The person was erased while this was in flight: record nothing that could hold their details, and never retry.
+    if (db.get('SELECT to_email AS v FROM messages WHERE id = ?', msg.id)?.v === '') {
+      db.run(`UPDATE messages SET status = 'failed', reason = '' WHERE id = ?`, msg.id);
+      return 'fail';
+    }
     const attempts = msg.attempts + 1;
     const reason = String(e.message || e).slice(0, 500);
     if (e.ambiguous) {
@@ -237,6 +271,11 @@ async function deliverSms(app, msg, plan) {
   try {
     res = await provider.send(app.secrets.decrypt(plan.brand.sms_config), { to: plan.to, body: plan.text, statusCallback: app.cfg.isLocal ? '' : `${app.cfg.publicUrl}/hooks/twilio/${plan.brand.public_key}` });
   } catch (e) {
+    // The person was erased while this was in flight: record nothing that could hold their details, and never retry.
+    if (db.get('SELECT to_phone AS v FROM messages WHERE id = ?', msg.id)?.v === '') {
+      db.run(`UPDATE messages SET status = 'failed', reason = '' WHERE id = ?`, msg.id);
+      return 'fail';
+    }
     const attempts = msg.attempts + 1;
     const reason = String(e.message || e).slice(0, 500);
     // The carrier says this number opted out or cannot get texts: remember that, so it is never tried again.

@@ -28,7 +28,7 @@ export async function homePage() {
   for (let i = 29; i >= 0; i--) days.push(byDay[d.today - i] || { sent: 0, dry: 0 });
   const max = Math.max(1, ...days.map((x) => (x.sent || 0) + (x.dry || 0)));
   return h('div', { class: 'stack' },
-    pagehead(b.name, todo.length ? `${doneCount} of ${steps.length} setup steps done.` : 'The last 30 days.',
+    pagehead(b.name, (todo.length ? `${doneCount} of ${steps.length} setup steps done.` : 'The last 30 days.') + (b.managed_usage?.limit ? ` ${num(b.managed_usage.sent)} of ${num(b.managed_usage.limit)} emails this month.` : ''),
       todo.length ? null : h('a', { class: 'btn', href: link('flows') }, icon('flow'), 'Automations'), todo.length ? null : h('a', { class: 'btn primary', href: link('campaigns') }, icon('send'), 'New campaign')),
     todo.length ? h('section', { class: 'next', 'aria-label': 'What to do next' },
       h('span', { class: 'eyebrow' }, `Next: step ${steps.indexOf(todo[0]) + 1} of ${steps.length}`),
