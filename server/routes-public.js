@@ -22,7 +22,8 @@ function page(brand, title, bodyHtml) {
 <style>body{margin:0;background:${t.bg};color:${t.text};font-family:${t.font};line-height:1.55}main{max-width:440px;margin:9vh auto;padding:32px;background:${t.card};border-radius:${t.radius}px}
 h1{font-size:22px;margin:0 0 10px}p{margin:0 0 16px}button{font:inherit;font-weight:700;background:${t.primary};color:${t.button_text};border:0;border-radius:${Math.min(t.radius, 24)}px;padding:12px 22px;cursor:pointer}
 button.quiet{background:transparent;color:${t.muted};text-decoration:underline;font-weight:400;padding:12px 0}input{font:inherit;width:100%;box-sizing:border-box;padding:11px 12px;margin:0 0 12px;border:1px solid #cfd4dc;border-radius:8px}
-label{display:block;font-size:14px;margin:0 0 4px}.muted{color:${t.muted};font-size:13px}.hp{position:absolute;left:-9999px}button:focus-visible,input:focus-visible{outline:3px solid ${t.primary};outline-offset:2px}</style></head><body><main>${bodyHtml}</main></body></html>`;
+label{display:block;font-size:14px;margin:0 0 4px}.muted{color:${t.muted};font-size:13px}.hp{position:absolute;left:-9999px}button:focus-visible,input:focus-visible{outline:3px solid ${t.primary};outline-offset:2px}
+@media(max-width:500px){main{margin:16px;padding:26px 20px}input{font-size:16px;padding:13px 12px}button{width:100%;padding:14px 22px}button.quiet{width:auto}}</style></head><body><main>${bodyHtml}</main></body></html>`;
 }
 
 export function publicRoutes(r, app) {
@@ -173,7 +174,7 @@ export function publicRoutes(r, app) {
   const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const landingMode = () => { const v = String(app.cfg.landing ?? process.env.LANDING ?? '').trim().toLowerCase(); return v === 'on' || v === 'review' ? v : ''; };
   const LANDING_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'";
-  const LANDING_SHOTS = ['home.jpg', 'automation.jpg', 'email-editor.jpg', 'outbox.jpg'];
+  const LANDING_SHOTS = ['home.jpg', 'automation.jpg', 'email-editor.jpg', 'outbox.jpg', 'home-phone.jpg', 'email-editor-phone.jpg', 'automation-phone.jpg', 'outbox-phone.jpg'];
   const landingFile = (res, file, type, cache) => {
     const mode = landingMode();
     if (!mode) fail(404, 'Not found.');

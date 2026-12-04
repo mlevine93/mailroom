@@ -148,6 +148,18 @@ function authScreen(setup, mode) {
   root.querySelector('input').focus();
 }
 
+// On a phone each table row is shown as a small card, so every cell carries its column's name (see style.css).
+function labelCells(scope) {
+  for (const t of scope.querySelectorAll('table')) {
+    const heads = [...t.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    if (!heads.length) continue;
+    for (const tr of t.querySelectorAll('tbody tr')) {
+      [...tr.children].forEach((td, i) => { if (!td.hasAttribute('data-label')) td.setAttribute('data-label', td.colSpan > 1 ? '' : heads[i] || ''); });
+    }
+  }
+}
+new MutationObserver(() => labelCells(root)).observe(root, { childList: true, subtree: true });
+
 async function start() {
   // An invite or new-password link works whether or not someone is already signed in.
   const m = /^#\/join\/([\w-]+)/.exec(location.hash);

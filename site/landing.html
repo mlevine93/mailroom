@@ -29,7 +29,7 @@
 <main id="main">
 
 <section class="hero wrap">
-  <p class="eyebrow">Version 0.4, early</p>
+  <p class="eyebrow">Version 0.5, early</p>
   <h1>Email marketing <span class="hl">you own.</span></h1>
   <!-- Source: README.md, opening paragraphs ("no per-contact pricing, and nobody can raise the price or close the account"). -->
   <p class="lede">Lists, segments, campaigns and automations on a server you control. No per-contact pricing, and nobody can raise the price or close your account.</p>
@@ -41,7 +41,7 @@
   <!-- Source: docs/INSTALL.md "One-click Railway" ("About 3 minutes. You need a Railway account."). -->
   <p class="note">Free to self-host, about 3 minutes to deploy with a Railway account. Or <a href="#pricing">we host it for $9 a month</a>.</p>
   <figure class="shot hero-shot">
-    <img src="/welcome/shots/home.jpg" width="1920" height="1200" alt="Home screen for a sample brand: the next setup step and a checklist of six steps">
+    <picture><source media="(max-width: 640px)" srcset="/welcome/shots/home-phone.jpg" width="780" height="1170"><img src="/welcome/shots/home.jpg" width="1920" height="1200" alt="Home screen for a sample brand: the next setup step and a checklist of six steps"></picture>
   </figure>
   <p class="caption">Screenshots use made-up sample businesses and example.com addresses.</p>
 </section>
@@ -92,15 +92,15 @@
 
   <div class="shots">
     <figure class="shot">
-      <img src="/welcome/shots/email-editor.jpg" width="1920" height="1200" loading="lazy" alt="Email editor with blocks on the left and a live preview on the right">
+      <picture><source media="(max-width: 640px)" srcset="/welcome/shots/email-editor-phone.jpg" width="780" height="1170"><img src="/welcome/shots/email-editor.jpg" width="1920" height="1200" loading="lazy" alt="Email editor with text and button blocks, and on larger screens a live preview beside them"></picture>
       <figcaption>The email editor</figcaption>
     </figure>
     <figure class="shot">
-      <img src="/welcome/shots/automation.jpg" width="1920" height="1200" loading="lazy" alt="Automation builder: a welcome series with emails and a three-day wait">
+      <picture><source media="(max-width: 640px)" srcset="/welcome/shots/automation-phone.jpg" width="780" height="1170"><img src="/welcome/shots/automation.jpg" width="1920" height="1200" loading="lazy" alt="Automation builder: a welcome series with emails and a three-day wait"></picture>
       <figcaption>An automation</figcaption>
     </figure>
     <figure class="shot">
-      <img src="/welcome/shots/outbox.jpg" width="1920" height="1200" loading="lazy" alt="Outbox listing every email written in test mode">
+      <picture><source media="(max-width: 640px)" srcset="/welcome/shots/outbox-phone.jpg" width="780" height="1170"><img src="/welcome/shots/outbox.jpg" width="1920" height="1200" loading="lazy" alt="Outbox listing every email written in test mode"></picture>
       <figcaption>The Outbox in test mode</figcaption>
     </figure>
   </div>
@@ -110,7 +110,7 @@
   <h2 id="notyet-h">What is not ready</h2>
   <!-- Source: README.md status paragraph. -->
   <div class="plainbox">
-    <p>This is version 0.4. Real test emails have gone out through Resend and its bounce webhook is confirmed working. No full campaign to a real list has been sent yet.</p>
+    <p>This is version 0.5. Since December 3, 2026 it has run the email for Zip's Mailbox Club, the author's own shop: new sign-ups get their welcome emails through it. No one-off campaign to a whole list has gone out yet.</p>
     <p>Text messages are built, but they have only been run against a stand-in for Twilio, so treat them as coming.</p>
     <p>Expect rough edges, back up your data, and <a href="https://github.com/mlevine93/ownyouremail/issues">report what breaks</a>.</p>
   </div>

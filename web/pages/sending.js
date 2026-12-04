@@ -391,5 +391,22 @@ export async function flowPage(id) {
           h('button', { class: 'btn', onclick: act(async () => { await save(); toast('Saved.'); }) }, 'Save'),
           f.status === 'live' ? h('button', { class: 'btn', onclick: setStatus('paused') }, 'Pause') : h('button', { class: 'btn go', onclick: setStatus('live') }, 'Turn on')))),
     problemsEl,
-    h('div', { class: 'flowwrap' }, settings, canvas));
+    flowWrap(settings, canvas));
+}
+
+// On a narrow screen the steps come first, in the page itself (not only on screen), so keyboard order matches what is seen.
+// Re-ordered when the window crosses 1000px. Only the panel without keyboard focus moves, so focus stays put.
+// Both listeners drop once the page is gone (checked when the address changes, since the app routes by hash).
+function flowWrap(settings, canvas) {
+  const mq = matchMedia('(max-width: 1000px)');
+  const wrap = h('div', { class: 'flowwrap' }, ...(mq.matches ? [canvas, settings] : [settings, canvas]));
+  const order = () => {
+    const [first, second] = mq.matches ? [canvas, settings] : [settings, canvas];
+    if (wrap.firstElementChild === first) return;
+    if (second.contains(document.activeElement)) wrap.prepend(first); else wrap.append(second);
+  };
+  const stop = () => setTimeout(() => { if (!wrap.isConnected) { mq.removeEventListener('change', order); removeEventListener('hashchange', stop); } }, 0);
+  mq.addEventListener('change', order);
+  addEventListener('hashchange', stop);
+  return wrap;
 }

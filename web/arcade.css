@@ -146,7 +146,7 @@ tr.click:hover td { background: var(--accent-soft); }
 .sms-bubble { border-radius: 16px; }
 
 @media (max-width: 1000px) { .side { border-right: 0; border-bottom: 2px solid var(--ink); } }
-@media (max-width: 640px) { h1 { font-size: 28px; } .next { box-shadow: var(--hard-s); } }
+@media (max-width: 640px) { h1 { font-size: 28px; } .next { box-shadow: var(--hard-s); } .nav a[aria-current="page"]::after { content: none; } .nav details.more > summary { font-size: 13px; } }
 @media (prefers-reduced-motion: reduce) {
   .nav a[aria-current="page"]::after { animation: none; }
   .btn:active:not(:disabled) { transform: none; }

@@ -39,6 +39,7 @@ test('the landing page is off unless LANDING turns it on', async () => {
     assert.equal((await on.get('/landing.css')).status, 200);
     assert.equal((await on.get('/landing.html')).status, 404, 'one address only');
     assert.equal((await on.get('/welcome/shots/home.jpg')).status, 200);
+    assert.equal((await on.get('/welcome/shots/home-phone.jpg')).status, 200, 'the phone pictures are served too');
     assert.equal((await on.get('/welcome/shots/people.jpg')).status, 404, 'only the listed pictures');
     assert.equal((await on.get('/welcome/shots/..%2F..%2Fpackage.json')).status, 404);
     assert.match(await (await on.get('/')).text(), /<div id="app"|<body/i, '"/" is still the app');

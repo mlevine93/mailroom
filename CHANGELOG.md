@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 (2026-12-04)
+
+- Works on phones: the bottom menu fits (More opens on its own row), tables become labeled cards, buttons and small controls are bigger to tap, long email addresses wrap, and nothing scrolls sideways down to 320px wide.
+- The automation builder shows the steps first on narrow screens, in keyboard order too, and swaps back when the window is widened.
+- Landing page: phone-sized screenshots on small screens, current status text. Sign-in and sign-up pages get bigger fields and full-width buttons on phones.
+
 ## 0.5.1 (2026-12-04)
 
 **Fixed**

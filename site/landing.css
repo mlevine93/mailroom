@@ -104,6 +104,8 @@ details p { padding: 0 20px 18px; margin: 0; color: var(--ink-2); }
   .grid, .grid.two, .grid.three, .steps, .shots { grid-template-columns: minmax(0, 1fr); }
   .btn { width: 100%; text-align: center; }
   .top nav { gap: 2px 16px; }
+  .top nav a { display: inline-block; padding: 9px 2px; }
+  .shot picture img { width: 100%; }
 }
 
 /* Arcade skin, matching the app: square windows with thin black outlines, pixel-style labels, press-down buttons,

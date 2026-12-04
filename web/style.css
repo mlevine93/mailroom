@@ -130,7 +130,7 @@ ul.plain { list-style: none; margin: 0; padding: 0; } .checklist li { display: f
 .auth { min-height: 100vh; display: grid; place-items: center; padding: 24px; } .auth .card { width: min(440px, 100%); padding: 36px; box-shadow: var(--shadow); } .auth h1 { margin-bottom: 8px; } .auth .btn.primary { justify-content: center; padding: 13px 18px; font-size: 17px; }
 .wordmark { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px; letter-spacing: -.02em; color: var(--ink); text-decoration: none; } .wordmark .logo { width: 34px; height: 34px; border-radius: 10px; background: var(--accent); border: 1px solid var(--ink); display: grid; place-items: center; flex: none; } .wordmark .logo svg { width: 18px; height: 18px; color: var(--ink); }
 .auth .wordmark { margin-bottom: 24px; } .side .wordmark { padding: 2px 6px 14px; }
-.brandgrid { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); }
+.brandgrid { grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr)); }
 .brandcard { display: flex; flex-direction: column; gap: 14px; text-decoration: none; color: inherit; } .brandcard:hover { border-color: var(--ink); box-shadow: var(--shadow); }
 
 @media (max-width: 1000px) {
@@ -218,3 +218,60 @@ details.allsteps[open] > summary { margin-bottom: 12px; }
 
 /* the hidden attribute must win over layout classes such as .stack */
 [hidden] { display: none !important; }
+
+/* phones: the whole menu fits on screen with no sideways scrolling (icon over label), and anything
+   pressed with a finger is at least 40px tall */
+@media (max-width: 640px) {
+  .side { gap: 6px; padding: 10px 12px; } .side .foot { flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
+  .nav { flex-wrap: wrap; overflow-x: visible; gap: 4px; }
+  .nav > a, .nav details.more > summary { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 3px; padding: 8px 4px; font-size: 13px; text-align: center; justify-content: center; }
+  /* opened, "More" takes its own row under the four main sections */
+  .nav details.more[open] { display: flex; flex: 1 0 100%; gap: 4px; }
+  .nav details.more[open] > a { flex: 1 1 0; min-width: 0; gap: 6px; padding: 8px 6px; font-size: 14px; justify-content: center; }
+  .nav details.more[open] > summary { flex: none; padding: 8px 6px; }
+  .nav details.more[open]::details-content { display: flex; flex: 1; gap: 4px; min-width: 0; }
+  .nav details.more[open] > a span { white-space: normal; line-height: 1.2; }
+  .nav details.more:not([open]) { flex: 1 1 0; min-width: 0; display: flex; }
+  .nav details.more:not([open]) > a { display: none; }
+  .nav details.more > summary { display: flex; flex-direction: row; align-items: center; justify-content: center; white-space: nowrap; flex: 1 1 0; }
+  .nav a span { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .rte-bar .tb, .rte-bar .tbcolor { min-width: 40px; height: 40px; } .rte-bar .tbsel { height: 40px; }
+  .btn.small { min-height: 40px; } .chip-x { min-width: 32px; min-height: 32px; }
+  .plus { width: 40px; height: 40px; font-size: 20px; }
+  .crumb { font-size: 15px; padding: 8px 0; margin-bottom: 0; }
+  .main details > summary { padding-block: 8px; }
+  .seg-opt span { padding: 10px 16px; }
+}
+@media (max-width: 640px) { .tabs { flex-wrap: wrap; overflow-x: visible; margin: 0; padding: 0 0 4px; } }
+
+/* phones: a table row becomes a small card, each value with its column name beside it, so nothing is cut off */
+@media (max-width: 640px) {
+  .main table, .main tbody, .main tr, .main td { display: block; width: 100%; }
+  .main thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .main tr { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .main tr:last-child { border-bottom: 0; }
+  .main td { border: 0; padding: 3px 0; display: flex; gap: 12px; justify-content: space-between; align-items: center; text-align: right; overflow-wrap: anywhere; }
+  .main td::before { content: attr(data-label); flex: none; max-width: 45%; text-align: left; color: var(--ink-3); font-size: 14px; font-weight: 600; }
+  .main td[data-label=""]::before, .main td:not([data-label])::before { content: none; }
+  .main td:first-child { display: block; text-align: left; font-size: 17px; }
+  .main td:first-child::before { content: none; }
+  .main td:empty { display: none; }
+  .main td:last-child:has(> .btn, > a.btn, > .row) { justify-content: flex-end; flex-wrap: wrap; padding-top: 8px; }
+  .main td > .row { flex-wrap: wrap; justify-content: flex-end; }
+  .card.flush { overflow-x: visible; }
+}
+@media (max-width: 640px) { .row > select { flex: 1 1 140px; width: auto; } }
+@media (max-width: 640px) { label.f > select.inline { display: block; margin-top: 4px; } }
+@media (max-width: 640px) {
+  /* the duration stays beside "Wait"; the move and remove buttons drop to their own line, in the same order as on screen */
+  .node.delay > header { flex-wrap: wrap; } .node.delay .rowin { flex: 1 1 200px; min-width: 0; } .node.delay select { flex: 1; min-width: 0; }
+  .node.delay .rowin + .btn { margin-left: auto; }
+}
+@media (max-width: 640px) {
+  /* long email addresses as page titles break instead of pushing the page sideways */
+  .pagehead h1, .pagehead .grow { min-width: 0; overflow-wrap: anywhere; }
+  /* list rows (a person's automations, etc.): the name keeps its width and the tags wrap under it */
+  .main li.row { flex-wrap: wrap; } .main li.row > .grow { flex: 1 1 140px; min-width: 0; }
+}
