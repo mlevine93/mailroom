@@ -177,6 +177,16 @@ export const MIGRATIONS = [
   `
   CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `,
+  `
+  CREATE TABLE shopify_stores(
+    brand_id INTEGER PRIMARY KEY REFERENCES brands(id) ON DELETE CASCADE,
+    shop TEXT NOT NULL, config TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+    list_id INTEGER, state TEXT NOT NULL DEFAULT '', state_expires INTEGER,
+    sync TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
+    connected_at INTEGER, last_event_at INTEGER, updated_at INTEGER NOT NULL);
+  CREATE UNIQUE INDEX shopify_stores_shop ON shopify_stores(shop);
+  CREATE TABLE shopify_seen(id TEXT PRIMARY KEY, ts INTEGER NOT NULL);
+  `,
 ];
 
 export function openDb(file = ':memory:') {

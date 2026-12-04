@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
 import { makeSecrets, rand, sha, hashPassword, verifyPassword } from './crypto.js';
-import { createRouter, parseBody, cookies, clientIp, createLimiter, serveStatic, sendJson, HttpError, fail } from './http.js';
+import { createRouter, parseBody, cookies, clientIp, createLimiter, serveStatic, sendJson, sendHtml, HttpError, fail } from './http.js';
 import { adminRoutes } from './routes-admin.js';
 import { publicRoutes } from './routes-public.js';
 import { tickFlows } from './flows.js';
@@ -16,6 +16,7 @@ import { normEmail, validEmail } from './audience.js';
 import { accountRoutes, canSeeBrand } from './accounts.js';
 import { tickBackup, lastBackupAt } from './backup.js';
 import { managedConfig } from './managed.js';
+import { shopifyRoutes, tickShopify } from './shopify.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SESSION_MS = 30 * 86400e3;
@@ -164,6 +165,7 @@ export function createApp(cfg, overrides = {}) {
   accountRoutes(router, app, { startSession, password });
   publicRoutes(router, app);
   adminRoutes(router, app);
+  shopifyRoutes(router, app, { sendHtml });
 
   const webRoot = path.join(ROOT, 'web');
   const APP_CSP = "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; frame-src 'self' about:; object-src 'none'; base-uri 'none'; form-action 'self'";
@@ -215,7 +217,7 @@ export function createApp(cfg, overrides = {}) {
       if ((['/api/setup', '/api/login', '/api/logout'].includes(pathname) || pathname.startsWith('/api/invite/')) && !sameOrigin(req)) return sendJson(res, 403, { error: 'Request blocked.' });
     }
     // Only the signed-in import routes take a big file. Everything the public can reach is kept small.
-    const body = await parseBody(req, found.opts.big && !found.opts.public ? 25 * 1024 * 1024 : found.opts.public ? 256 * 1024 : 2 * 1024 * 1024);
+    const body = await parseBody(req, found.opts.bodyLimit || (found.opts.big && !found.opts.public ? 25 * 1024 * 1024 : found.opts.public ? 256 * 1024 : 2 * 1024 * 1024));
     if (!found.opts.public) {
       const again = session(req);
       if (!again || again.user_id !== user.user_id) return sendJson(res, 401, { error: 'Please sign in.' });
@@ -253,6 +255,7 @@ export function createApp(cfg, overrides = {}) {
       await tickSender(app);
       pruneBodies(app);
       tickBackup(app);
+      tickShopify(app);
     } catch (e) {
       app.log('worker tick failed', e.stack || e.message);
     } finally {

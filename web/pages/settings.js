@@ -5,7 +5,7 @@ import { richEditor, loadSignatures, forgetSignatures, uploadButton } from '../c
 
 const BODY_SIZES = [9, 10, 10.5, 11, 12, 13, 14, 15, 16, 18, 20];
 
-const TABS = [['brand', 'Brand'], ['look', 'Look and signatures'], ['sending', 'Sending'], ['texts', 'Text messages'], ['site', 'Your website'], ['account', 'Blocked and account']];
+const TABS = [['brand', 'Brand'], ['look', 'Look and signatures'], ['sending', 'Sending'], ['texts', 'Text messages'], ['shopify', 'Shopify'], ['site', 'Your website'], ['account', 'Blocked and account']];
 // Which tab is open survives a save (the page redraws) but not a move to another page.
 let memo = { hash: '', tab: 'brand' };
 // Edits not saved yet, carried through one redraw of the page so saving or changing one card never discards another.
@@ -14,7 +14,7 @@ let kept = null;
 export async function settingsPage(args = []) {
   const b = state.brand;
   if (memo.hash !== location.hash) memo = { hash: location.hash, tab: TABS.some(([k]) => k === args[0]) ? args[0] : 'brand' };
-  const [keys, sup] = await Promise.all([api('GET', B('/keys')), api('GET', B('/suppressions'))]);
+  const [keys, sup, shop] = await Promise.all([api('GET', B('/keys')), api('GET', B('/suppressions')), api('GET', B('/shopify'))]);
   const v = { name: b.name, from_name: b.from_name, from_email: b.from_email, reply_to: b.reply_to, postal_address: b.postal_address, website: b.website, logo_url: b.logo_url, theme: { ...b.theme } };
   let saved = JSON.stringify(v);
   const held = kept?.brand === b.id ? kept : {};
@@ -350,6 +350,7 @@ await fetch("${base}/api/v1/identify", {
     panel('texts', h('div', { class: 'card stack', id: 'texts' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Text messages'), pill(b.sms_provider === 'none' ? 'draft' : 'live', b.sms_provider === 'none' ? 'Not connected' : 'Connected')),
       h('p', { class: 'muted', style: { margin: 0 } }, 'Send texts in campaigns and automations, alongside email. Texts need their own permission from each person: an email subscriber has not agreed to texts.'),
       smsBox)),
+    panel('shopify', shopifyCard(shop, redraw)),
     panel('site', h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your website'), state.role === 'owner' ? h('button', { class: 'btn', onclick: newKey }, icon('plus'), 'New key') : null),
       h('p', { class: 'muted', style: { margin: 0 } }, 'Your site or scripts tell Own Your Email when someone signs up, buys or cancels. Each key works for this brand only.'),
       keys.keys.length ? h('table', {}, h('tbody', {}, keys.keys.map((k) => h('tr', {}, h('td', {}, h('b', {}, k.name)), h('td', { class: 'mono' }, k.prefix + '…'), h('td', {}, k.last_used_at ? `last used ${when(k.last_used_at)}` : 'never used'),
@@ -363,4 +364,46 @@ await fetch("${base}/api/v1/identify", {
         h('div', { class: 'row' }, h('span', { class: 'grow' }, `Signed in as ${state.email}`), h('button', { class: 'btn small', onclick: changePassword }, 'Change password')),
         h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Copy this brand\'s setup to another install (no people, no keys)'), h('a', { class: 'btn small', href: B('/export') }, 'Download')),
         state.role !== 'owner' ? null : h('div', { class: 'row' }, h('span', { class: 'grow' }, 'Delete this brand and all of its data'), h('button', { class: 'btn small danger', onclick: removeBrand }, 'Delete brand…')))));
+}
+
+// Shopify: the connected store, or the steps to connect one.
+function shopifyCard(d, redraw) {
+  const st = d.store;
+  const owner = state.role === 'owner';
+  const copyRow = (label, value) => h('div', { class: 'row' }, h('span', { style: { minWidth: '110px' } }, label), h('code', { class: 'grow', style: { wordBreak: 'break-all' } }, value), h('button', { class: 'btn small', onclick: () => copy(value) }, 'Copy'));
+  if (st?.status === 'connected') {
+    const s = st.sync || {};
+    const syncLine = s.running ? `Bringing in your customers: ${num(s.done)} so far.` : s.error ? `The import stopped: ${s.error}` : s.finished_at ? `Import finished ${when(s.finished_at)}.` : 'The import starts in a moment.';
+    return h('div', { class: 'card stack' },
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Shopify'), pill('live', 'Connected')),
+      h('p', { style: { margin: 0 } }, h('b', {}, st.shop), ` · ${num(st.people)} ${st.people === 1 ? 'person' : 'people'} on the Shopify customers list`),
+      h('p', { class: 'muted', style: { margin: 0 } }, 'New customers, orders and checkouts arrive on their own. Orders show up as "Placed Order" and carts as "Started Checkout", ready for the Abandoned checkout, Thank you and Win-back automations. Existing customers are brought in without starting any automation.'),
+      h('p', { style: { margin: 0 } }, syncLine, ' ', `Last update from Shopify: ${st.last_event_at ? when(st.last_event_at) : 'none yet'}.`),
+      st.error ? h('p', { class: 'note bad', style: { margin: 0 } }, st.error) : null,
+      h('div', { class: 'row' }, h('div', { class: 'grow' }),
+        h('button', { class: 'btn', onclick: act(async () => { await api('POST', B('/shopify/sync')); toast('Import started.'); redraw(); }) }, 'Import customers again'),
+        owner ? h('button', { class: 'btn danger', onclick: act(async () => { if (await confirmBox('Disconnect Shopify?', 'Updates stop arriving. People already brought in stay. To remove access completely, also uninstall the app in your Shopify admin.', { label: 'Disconnect', danger: true })) { await api('DELETE', B('/shopify')); redraw(); } }) }, 'Disconnect') : null));
+  }
+  const v = { shop: st?.shop || '', client_id: st?.client_id || '', client_secret: '' };
+  const connect = act(async () => {
+    const r = await api('POST', B('/shopify'), v);
+    location.href = r.authorize_url;
+  });
+  return h('div', { class: 'card stack' },
+    h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Connect your Shopify store'), st ? pill(st.status === 'disconnected' ? 'cancelled' : 'draft', st.status === 'disconnected' ? 'Disconnected' : 'Not finished') : null),
+    h('p', { class: 'muted', style: { margin: 0 } }, 'Bring in your customers, and send emails when someone orders or leaves a cart. Takes about 10 minutes, once.'),
+    st?.error ? h('p', { class: 'note bad', style: { margin: 0 } }, st.error) : null,
+    h('ol', { style: { margin: 0, paddingLeft: '20px', lineHeight: 1.7 } },
+      h('li', {}, 'In your Shopify admin, open Settings, then Apps, then Develop apps, and create an app in Shopify\'s Dev Dashboard. Make it from the same account that owns the store.'),
+      h('li', {}, 'In the app\'s settings, paste these two addresses, and turn off embedding in the Shopify admin:',
+        h('div', { class: 'stack', style: { gap: '6px', margin: '6px 0' } }, copyRow('App URL', d.setup.app_url), copyRow('Redirect URL', d.setup.redirect_url))),
+      h('li', {}, 'Give it these access scopes: ', h('code', {}, d.setup.scopes), '.'),
+      h('li', {}, 'Release the version, choose Custom distribution, enter your store, and install the app with the link Shopify gives you.'),
+      h('li', {}, 'Paste the app\'s Client ID and secret below, then press Connect.')),
+    !owner ? h('p', { class: 'muted' }, 'Only the owner can connect a store.') : [
+      field('Store address', input(v.shop, (x) => { v.shop = x; }, { placeholder: 'your-store.myshopify.com' })),
+      h('div', { class: 'grid cols-2' },
+        field('Client ID', input(v.client_id, (x) => { v.client_id = x.trim(); }, { autocomplete: 'off' })),
+        field('Secret', input('', (x) => { v.client_secret = x.trim(); }, { type: 'password', autocomplete: 'off', placeholder: st?.has_secret ? 'Saved. Paste again to change it.' : '' }))),
+      h('div', { class: 'row' }, h('div', { class: 'grow' }), h('button', { class: 'btn primary', onclick: connect }, 'Connect Shopify'))]);
 }

@@ -1,9 +1,9 @@
 // Starting points for common automations. The copy is placeholder text on purpose: replace it with your own words.
-const email = (name, subject, lines, button) => ({
+const email = (name, subject, lines, button, url = '{{ brand.website }}') => ({
   type: 'email', name, subject, preheader: '', mode: 'blocks',
   blocks: [
     { type: 'text', text: lines.join('\n\n') },
-    ...(button ? [{ type: 'button', label: button, url: '{{ brand.website }}', align: 'left' }] : []),
+    ...(button ? [{ type: 'button', label: button, url, align: 'left' }] : []),
   ],
 });
 const wait = (amount, unit = 'days') => ({ type: 'delay', amount, unit });
@@ -28,19 +28,33 @@ export const RECIPES = [
     }),
   },
   {
-    key: 'abandoned', name: 'Abandoned checkout', about: 'Two reminders after "Started Checkout", stopped the moment they order.',
+    key: 'abandoned', name: 'Abandoned checkout', about: 'Two reminders after "Started Checkout", stopped the moment they order. With Shopify connected, the button goes back to their own cart.',
     build: () => ({
       name: 'Abandoned checkout', kind: 'marketing', trigger: { type: 'event', event: 'Started Checkout' }, reentry: 'one_at_a_time', exit_event: 'Placed Order',
       steps: [
-        wait(1, 'hours'), email('Reminder 1', 'Still thinking it over?', ['Hi {{ first_name|default:"there" }},', '[Remind them what they were about to get.]'], 'Finish checking out'),
-        wait(1), email('Reminder 2', '[Subject for the last reminder]', ['[One more reason to finish, or an answer to the usual hesitation.]'], 'Finish checking out'),
+        wait(1, 'hours'), email('Reminder 1', 'Still thinking it over?', ['Hi {{ first_name|default:"there" }},', 'You left {{ event.items|default:"a few things" }} in your cart.', '[Remind them why they wanted it.]'], 'Finish checking out', '{{ event.checkout_url }}'),
+        wait(1), email('Reminder 2', '[Subject for the last reminder]', ['[One more reason to finish, or an answer to the usual hesitation.]'], 'Finish checking out', '{{ event.checkout_url }}'),
       ],
     }),
   },
   {
-    key: 'winback', name: 'Win-back', about: 'One email to people who cancelled, a week later.',
+    key: 'thank-you', name: 'Thank you after an order', about: 'One email two days after "Placed Order". Every order gets its own.',
     build: () => ({
-      name: 'Win-back', kind: 'marketing', trigger: { type: 'event', event: 'Cancelled Subscription' }, reentry: 'once',
+      name: 'Thank you after an order', kind: 'marketing', trigger: { type: 'event', event: 'Placed Order' }, reentry: 'always',
+      steps: [wait(2), email('Thank you', 'Thanks for your order', ['Hi {{ first_name|default:"there" }},', 'Thanks for ordering {{ event.items|default:"from us" }}.', '[Tell them how to get the most out of it, or what people usually pair it with.]'], 'Shop again')],
+    }),
+  },
+  {
+    key: 'winback-orders', name: 'Win-back after 60 days', about: 'One email when someone has not ordered for 60 days. A new order starts the clock again.',
+    build: () => ({
+      name: 'Win-back after 60 days', kind: 'marketing', trigger: { type: 'event', event: 'Placed Order' }, reentry: 'always', exit_event: 'Placed Order',
+      steps: [wait(60), email('We miss you', '[Subject]', ['Hi {{ first_name|default:"there" }},', '[Say what is new since their last order.]'], 'See what is new')],
+    }),
+  },
+  {
+    key: 'winback', name: 'Win-back after cancelling', about: 'One email to people who cancelled a subscription, a week later.',
+    build: () => ({
+      name: 'Win-back after cancelling', kind: 'marketing', trigger: { type: 'event', event: 'Cancelled Subscription' }, reentry: 'once',
       steps: [wait(7), email('Come back', '[Subject]', ['Hi {{ first_name|default:"there" }},', '[Say what has changed since they left.]'], 'Come back')],
     }),
   },

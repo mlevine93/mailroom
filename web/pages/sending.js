@@ -234,7 +234,7 @@ export async function flowsPage() {
   const pick = () => {
     const m = modal({
       title: 'New automation', size: 'wide',
-      body: h('div', { class: 'grid cols-2' }, d.recipes.map((r) => h('button', { class: 'card', style: { textAlign: 'left', cursor: 'pointer', font: 'inherit' }, onclick: () => { m.close(); create(r.key); } }, h('h2', {}, r.name), h('p', { class: 'muted', style: { margin: '6px 0 8px' } }, r.about), r.needs_site ? h('span', { class: 'pill warn' }, 'Needs your website connected') : h('span', { class: 'pill good' }, 'Works right away')))),
+      body: h('div', { class: 'grid cols-2' }, d.recipes.map((r) => h('button', { class: 'card', style: { textAlign: 'left', cursor: 'pointer', font: 'inherit' }, onclick: () => { m.close(); create(r.key); } }, h('h2', {}, r.name), h('p', { class: 'muted', style: { margin: '6px 0 8px' } }, r.about), r.needs_site ? h('span', { class: 'pill warn' }, 'Needs Shopify or your website connected') : h('span', { class: 'pill good' }, 'Works right away')))),
     });
   };
   return h('div', { class: 'stack' },

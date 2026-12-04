@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 (2026-12-04)
+
+**New**
+- Shopify sync, under Settings, Shopify. The shop owner makes an app for their own store in Shopify's Dev Dashboard (custom distribution), pastes its Client ID and secret, and presses Connect. Access asked for: `read_customers`, `read_orders`.
+- Existing customers come in once, onto a "Shopify customers" list, with Shopify's email consent: subscribed stays subscribed, unsubscribed stays unsubscribed, anything else gets no marketing. The import starts no automations and picks up where it stopped after a restart.
+- New customers, orders and checkouts arrive as they happen. An order becomes "Placed Order" (with its total, items and order number); a checkout with an email becomes "Started Checkout" once, with `event.checkout_url` linking back to the cart. Repeat deliveries are recorded once.
+- Shopify's hour-long access tokens are renewed on their own, and the connection is kept alive before its 90-day refresh limit. Removing the app in Shopify disconnects the brand.
+- New starting points for automations: "Thank you after an order" and "Win-back after 60 days". The Abandoned checkout reminder's button now goes back to the person's own cart. With Shopify connected these show "Works right away".
+
+**Changed**
+- "Win-back" is now called "Win-back after cancelling".
+- Database change: new tables for the Shopify connection. Applied on start; an older copy cannot open the database afterwards.
+
 ## 0.4.0 (2026-12-03)
 
 **New**

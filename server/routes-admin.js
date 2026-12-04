@@ -16,6 +16,7 @@ import { smsUnsubscribe } from './audience.js';
 import { previewImport, importPeople, importSuppressions, toCsv } from './csv.js';
 import { checkDomain } from './dns-check.js';
 import { RECIPES } from './recipes.js';
+const SHOPIFY_EVENTS = ['Placed Order', 'Started Checkout'];
 import { exportBrand, importBrand } from './portable.js';
 import { canSeeBrand, grantBrand } from './accounts.js';
 import { managedOn, sharedOn, sharedAddress, sharedConfig, sharedPause, limitFor, listDomains, sendingDomain, createDomain, getDomain, verifyDomain, deleteDomain, sentThisMonth } from './managed.js';
@@ -841,7 +842,11 @@ export function adminRoutes(r, app) {
       walkSteps(o.steps, (s) => { if (s.type === 'email' || s.type === 'sms') emails++; });
       return { ...o, steps: undefined, emails, stats: flowStats(app, f).runs };
     }),
-    recipes: RECIPES.map((x) => ({ key: x.key, name: x.name, about: x.about, needs_site: x.build().trigger?.type === 'event' })),
+    recipes: (() => {
+      // Orders and checkouts arrive on their own once Shopify is connected.
+      const shop = !!db.get(`SELECT 1 AS x FROM shopify_stores WHERE brand_id = ? AND status = 'connected'`, brand.id);
+      return RECIPES.map((x) => { const t = x.build().trigger; return { key: x.key, name: x.name, about: x.about, needs_site: t?.type === 'event' && !(shop && SHOPIFY_EVENTS.includes(t.event)) }; });
+    })(),
   }));
   r.post(`${B}/flows`, ({ brand, body }) => {
     const recipe = RECIPES.find((x) => x.key === body.recipe);
