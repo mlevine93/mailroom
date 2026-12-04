@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 (2026-12-04)
+
+**Fixed**
+- Shopify checkouts: later updates now fill in what the first one lacked, such as the cart link, on "Started Checkout" and on any reminder already under way. A value already stored is never overwritten by an older update.
+- A guest checkout's name can come from the shipping address, but only for someone with no name yet, so a gift's recipient never renames the buyer.
+- The server log notes which fields each checkout update carried (yes or no only, never the values).
+
 ## 0.5.0 (2026-12-04)
 
 **New**

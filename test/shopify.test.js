@@ -240,6 +240,30 @@ test('checkouts and orders become events: the abandoned checkout reminder starts
     await t.hook('checkouts/update', { token: 'ck3', email: 'quiet@example.com', buyer_accepts_marketing: false });
     assert.equal(t.app.db.get(`SELECT status FROM profiles WHERE email = 'quiet@example.com'`).status, 'none');
     assert.equal(t.app.db.get('SELECT COUNT(*) AS n FROM flow_runs WHERE flow_id = ?', flowId).n, 1);
+
+    // A guest checkout fills in over several updates: the email first, then the cart link and a shipping name.
+    // The one event and the reminder already under way both pick up the link; the name comes from the shipping address.
+    await t.hook('checkouts/update', { token: 'ck4', email: 'guest@example.com', buyer_accepts_marketing: true, total_price: '9.00', currency: 'USD', line_items: [{ title: 'Cart candle', quantity: 1 }] });
+    const started = t.app.db.get(`SELECT * FROM events WHERE name = 'Started Checkout' AND dedupe_key = 'shopify:checkout:ck4'`);
+    assert.equal(JSON.parse(started.props).checkout_url, '');
+    const later = { token: 'ck4', email: 'guest@example.com', buyer_accepts_marketing: true, abandoned_checkout_url: 'https://candle-shop.myshopify.com/checkouts/ck4/recover',
+      total_price: '9.00', currency: 'USD', shipping_address: { first_name: 'Gil', last_name: 'Guest' }, line_items: [{ title: 'Cart candle', quantity: 1 }] };
+    assert.equal((await (await t.hook('checkouts/update', later)).json()).did, 'checkout updated');
+    assert.equal((await (await t.hook('checkouts/update', later)).json()).did, 'checkout seen');
+    assert.equal(t.app.db.get(`SELECT COUNT(*) AS n FROM events WHERE dedupe_key = 'shopify:checkout:ck4'`).n, 1);
+    assert.equal(JSON.parse(t.app.db.get('SELECT props FROM events WHERE id = ?', started.id).props).checkout_url, later.abandoned_checkout_url);
+    const guest = t.app.db.get(`SELECT * FROM profiles WHERE email = 'guest@example.com'`);
+    assert.equal(guest.first_name, 'Gil');
+    assert.equal(guest.last_name, 'Guest');
+    assert.equal(guest.status, 'subscribed');
+    const guestRun = t.app.db.get('SELECT * FROM flow_runs WHERE flow_id = ? AND profile_id = ?', flowId, guest.id);
+    assert.equal(JSON.parse(guestRun.context).event.checkout_url, later.abandoned_checkout_url);
+    // A gift shipped to someone else does not rename a buyer we already know.
+    await t.hook('checkouts/update', { token: 'ck5', email: 'guest@example.com', shipping_address: { first_name: 'Rita', last_name: 'Recipient' } });
+    assert.equal(t.app.db.get(`SELECT first_name FROM profiles WHERE email = 'guest@example.com'`).first_name, 'Gil');
+    // An update with less in it does not wipe what is already there.
+    await t.hook('checkouts/update', { token: 'ck4', email: 'guest@example.com' });
+    assert.equal(JSON.parse(t.app.db.get('SELECT props FROM events WHERE id = ?', started.id).props).checkout_url, later.abandoned_checkout_url);
   } finally { await t.close(); }
 });
 

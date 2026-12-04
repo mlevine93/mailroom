@@ -253,9 +253,16 @@ export function applyWebhook(app, brandId, topic, p) {
     if (p.completed_at) return 'completed';
     const c = p.customer || {};
     const email = p.email || c.email;
+    // The shipping name may be a gift's recipient, so it is used only for someone we have no name for yet.
+    const own = c.first_name || p.billing_address?.first_name;
+    const named = !own && validEmail(normEmail(email)) && app.db.get(`SELECT 1 AS x FROM profiles WHERE brand_id = ? AND email = ? AND first_name != ''`, brandId, normEmail(email));
+    const ship = !own && !named ? p.shipping_address : null;
     const prof = person(app, brandId, {
-      email, first_name: c.first_name || p.billing_address?.first_name, last_name: c.last_name || p.billing_address?.last_name, ...buyer(email, c, p.buyer_accepts_marketing),
+      email, first_name: own || ship?.first_name,
+      last_name: own ? c.last_name || p.billing_address?.last_name : ship?.last_name, ...buyer(email, c, p.buyer_accepts_marketing),
     }, 'Shopify checkout');
+    // Which fields this update carried (yes/no only, never the values), so a store's real payloads can be checked in the logs.
+    app.log?.('shopify checkout update', JSON.stringify({ brand: brandId, url: !!p.abandoned_checkout_url, name: !!(own || p.shipping_address?.first_name), accepts: typeof p.buyer_accepts_marketing === 'boolean' ? p.buyer_accepts_marketing : 'missing', customer: !!p.customer }));
     if (!prof) return 'no email yet';
     // Shopify does not promise delivery order: a checkout that arrives after its own order (or after any order placed
     // since it began) is not a cart left behind.
@@ -265,12 +272,37 @@ export function applyWebhook(app, brandId, topic, p) {
     if (app.db.get(`SELECT 1 AS x FROM events WHERE brand_id = ? AND name = 'Placed Order' AND json_extract(props, '$.checkout_token') = ?`, brandId, token)
       || app.db.get(`SELECT 1 AS x FROM events WHERE brand_id = ? AND profile_id = ? AND name = 'Placed Order' AND ts >= ?`, brandId, prof.id, Number.isFinite(began) ? began : app.now() - 3600e3)) return 'already ordered';
     // One "Started Checkout" per checkout, whenever it first has an email (often an update, not the create).
-    trackEvent(app, brandId, prof.id, {
-      name: 'Started Checkout', value: money(p.total_price), dedupe_key: 'shopify:checkout:' + token,
-      props: { checkout_url: String(p.abandoned_checkout_url || ''), total: money(p.total_price), currency: String(p.currency || ''),
-        items: itemSummary(p.line_items), item_count: itemCount(p.line_items), source: 'shopify' },
-    });
-    return 'checkout';
+    const key = 'shopify:checkout:' + token;
+    const props = { checkout_url: String(p.abandoned_checkout_url || ''), total: money(p.total_price), currency: String(p.currency || ''),
+      items: itemSummary(p.line_items), item_count: itemCount(p.line_items), source: 'shopify' };
+    const res = trackEvent(app, brandId, prof.id, { name: 'Started Checkout', value: money(p.total_price), dedupe_key: key, props });
+    if (res.recorded) return 'checkout';
+    // Later updates fill in what the first one lacked (often the cart link) and keep the cart current. Reminders already
+    // under way carry their own copy of the event, so theirs is refreshed too.
+    const ev = app.db.get('SELECT id, profile_id, props FROM events WHERE brand_id = ? AND dedupe_key = ?', brandId, key);
+    if (!ev || ev.profile_id !== prof.id) return 'checkout seen';
+    let old = {};
+    try { old = JSON.parse(ev.props || '{}') || {}; } catch {}
+    // Only gaps are filled: Shopify may deliver an older update after a newer one, so a value already stored is kept.
+    const fill = (have) => {
+      const out = { ...have };
+      for (const [k, v] of Object.entries(props)) if (v !== '' && v != null && !(k === 'item_count' && v === 0) && (have[k] === '' || have[k] == null || (k === 'item_count' && have[k] === 0))) out[k] = v;
+      return out;
+    };
+    const merged = fill(old);
+    let changed = JSON.stringify(merged) !== JSON.stringify(old);
+    if (changed) app.db.run('UPDATE events SET props = ?, value = COALESCE(value, ?) WHERE id = ?', JSON.stringify(merged), money(p.total_price), ev.id);
+    for (const run of app.db.all(`SELECT id, context FROM flow_runs WHERE status = 'active' AND brand_id = ? AND profile_id = ? AND json_extract(context, '$._eid') = ?
+      AND json_extract(context, '$.event.source') = 'shopify'`, brandId, prof.id, ev.id)) {
+      let ctx;
+      try { ctx = JSON.parse(run.context); } catch { continue; }
+      const next = fill(ctx.event || {});
+      if (JSON.stringify(next) === JSON.stringify(ctx.event || {})) continue;
+      app.db.run('UPDATE flow_runs SET context = ? WHERE id = ?', JSON.stringify({ ...ctx, event: next }), run.id);
+      changed = true;
+    }
+    if (!changed) return 'checkout seen';
+    return 'checkout updated';
   }
   if (topic === 'app/uninstalled') {
     saveConf(app, brandId, { ...conf(app, row(app, brandId)), access_token: '', refresh_token: '', access_expires_at: null, refresh_expires_at: null });
