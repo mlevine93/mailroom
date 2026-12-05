@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Own Your Email</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="popup">
+<header><b>Own Your Email</b> <span id="brand" class="muted"></span> <a id="settings" href="#" class="muted">Settings</a></header>
+
+<section id="setup" hidden>
+  <p>Connect your Own Your Email account first.</p>
+  <button id="open-settings">Open settings</button>
+</section>
+
+<nav id="tabs" hidden>
+  <button data-tab="person" aria-pressed="true">Add a person</button>
+  <button data-tab="importer" aria-pressed="false">Import this email</button>
+</nav>
+
+<section id="person" hidden>
+  <label for="email">Email</label>
+  <input id="email" type="email" list="found" autocomplete="off">
+  <datalist id="found"></datalist>
+  <p id="found-note" class="muted small"></p>
+  <label for="first">First name</label>
+  <input id="first" autocomplete="off">
+  <label for="list">Add to list</label>
+  <select id="list"><option value="">No list</option></select>
+  <label class="check"><input id="consent" type="checkbox"> They asked to get marketing email from you</label>
+  <p class="muted small">Leave this off unless they asked. Without it they get order and account email only.</p>
+  <button id="add">Add person</button>
+</section>
+
+<section id="importer" hidden>
+  <p id="email-found" class="muted small">Looking at this page…</p>
+  <label for="name">Save as</label>
+  <input id="name" autocomplete="off">
+  <label for="subject">Subject line</label>
+  <input id="subject" autocomplete="off">
+  <p class="muted small">Works best on the email's "view in browser" page. Check names, links and the unsubscribe footer before you send it.</p>
+  <button id="import">Save to Own Your Email</button>
+</section>
+
+<p id="out" role="status"></p>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

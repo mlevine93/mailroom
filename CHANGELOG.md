@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 (2026-12-04)
+
+**Browser extension (first version, load it unpacked from `extension/`)**
+- Add a person: offers the email addresses on the page you are on (Gmail, a Shopify customer, a receipt) and saves the one you pick to a list. Marketing consent stays off unless you tick that they asked.
+- Import this email: saves an email's "view in browser" page, or an app's email preview, as a saved email. Scripts and unsafe links are removed; merge tags are kept.
+- Two new site API routes for it: `GET /api/v1/lists` and `POST /api/v1/templates`.
+
 ## 0.7.0 (2026-12-04)
 
 **Reply YES before texts start**

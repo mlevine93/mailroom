@@ -53,6 +53,14 @@ Answer: `{ "ok": true, "recorded": true }`. `recorded` is `false` when the `dedu
 
 `{ "email": "ann@example.com" }` records an email opt-out that reached you some other way (a reply, a phone call).
 
+## GET /api/v1/lists
+
+Answer: `{ "brand": { "name": "Acme", "live": true }, "lists": [{ "id": 3, "name": "VIP" }] }`. Also a quick way to check a key.
+
+## POST /api/v1/templates
+
+`{ "name": "Fall sale", "subject": "Fall sale starts Friday", "html": "<!doctype html>…", "source_url": "https://…" }` keeps a finished email as a saved email (raw HTML), for bringing emails over from another service. Scripts, frames, event handlers and unsafe links are removed. At most 400,000 characters. The query and `#` part of `source_url` are dropped. Answer: `{ "ok": true, "id": 7, "name": "Fall sale" }`.
+
 ## POST /api/v1/forms/TOKEN
 
 The address behind each Sign-up form. This one may be called from a browser. Send `{ "email": "…", "first_name": "…" }`. With "confirm by email first" switched on, the person is added only after pressing the button in the confirmation email.

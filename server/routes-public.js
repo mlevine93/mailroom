@@ -17,6 +17,38 @@ import { onReport } from './breaker.js';
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Max-Age': '86400' };
 
+// An email brought over from another service's web page: scripts, frames and inline event handlers removed, since an
+// email never runs them and they have no place in a saved email.
+const ENTITY = { colon: ':', tab: '\t', newline: '\n', lpar: '(', rpar: ')', sol: '/', amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
+// What a browser would read an attribute value as: character references decoded, the invisible characters it ignores removed.
+const attrValue = (s) => String(s)
+  .replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
+  .replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
+  .replace(/&([a-z]+);?/gi, (m, n) => ENTITY[n.toLowerCase()] ?? m)
+  .replace(/[\u0000- \u007f-\u009f]/g, '').toLowerCase();
+const SAFE_URL = /^(https?:|mailto:|tel:|#|\/|\?|data:image\/(png|gif|jpe?g|webp);)/;
+export function importHtml(v) {
+  return String(v ?? '').slice(0, 400000)
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '').replace(/<script\b[^>]*>/gi, '')
+    .replace(/<(iframe|object|frameset|form|noscript)\b[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<\/?(iframe|object|embed|frame|frameset|form|base|noscript)\b[^>]*>/gi, '')
+    .replace(/<meta\b[^>]*http-equiv[^>]*>/gi, '')
+    // A browser reads an attribute after a space or a slash, so both are checked.
+    .replace(/(?:\s+|(?<=\/))on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    // Alternative picture sizes: mail apps mostly ignore them, and each address in them would need checking.
+    .replace(/(?:\s+|(?<=\/))srcset\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    // Every address in an attribute must be an ordinary link or picture, however it is spelled.
+    .replace(/([\s/](?:href|src|action|formaction|background|poster|xlink:href)\s*=\s*)("([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+      (m, pre, _q, a, b, c) => (SAFE_URL.test(attrValue(a ?? b ?? c ?? '')) || !attrValue(a ?? b ?? c ?? '').includes(':') ? m : `${pre}"#"`));
+}
+export const IMPORT_MAX = 400000;
+// Something worth saving: text in the body, or at least one picture (an image-only email is still an email).
+const hasEmail = (html) => {
+  const bare = html.replace(/<!--[\s\S]*?-->/g, '');
+  const body = /<body\b[^>]*>([\s\S]*)<\/body>/i.exec(bare)?.[1] ?? bare.replace(/<head\b[\s\S]*?<\/head>/i, '');
+  return /<img\b/i.test(body) || !!body.replace(/<style\b[\s\S]*?<\/style>/gi, '').replace(/<[^>]*>/g, '').replace(/&(nbsp|#160|#x0*a0);?/gi, ' ').replace(/[\s ​]+/g, '').trim();
+};
+
 function page(brand, title, bodyHtml) {
   const t = themeOf(brand || {});
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title>
@@ -72,6 +104,30 @@ export function publicRoutes(r, app) {
       return { ok: true, recorded: res.recorded };
     });
   }, { public: true, limit: [1200, 60e3] });
+
+  // GET /api/v1/lists — the brand and its lists. The browser extension uses it to check a key and fill its list picker.
+  r.get('/api/v1/lists', ({ req }) => {
+    const brand = keyBrand(req);
+    return { brand: { name: brand.name, live: !!brand.live }, lists: db.all('SELECT id, name FROM lists WHERE brand_id = ? ORDER BY name COLLATE NOCASE', brand.id) };
+  }, { public: true, limit: [600, 60e3] });
+
+  // POST /api/v1/templates { name, subject, html, source_url } — keep a finished email as a saved email (raw HTML).
+  // For bringing emails over from another service, for example a campaign's "view in browser" page.
+  r.post('/api/v1/templates', ({ req, body }) => {
+    const brand = keyBrand(req);
+    // Cutting a long email short could lose its footer and unsubscribe link, so it is refused instead.
+    if (String(body.html ?? '').length > IMPORT_MAX) fail(400, 'That email is too long to import (over 400,000 characters).');
+    const html = importHtml(body.html);
+    if (!hasEmail(html)) fail(400, 'There is no email on that page.');
+    const subject = String(body.subject ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    // Kept without its query or #part, which can carry a reader's personal access code.
+    const source = String(body.source_url ?? '').split(/[?#]/)[0].slice(0, 500);
+    const name = (String(body.name ?? '').replace(/\s+/g, ' ').trim() || subject || 'Imported email').slice(0, 120);
+    const id = db.insert('INSERT INTO templates(brand_id, name, subject, preheader, mode, blocks, html, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      brand.id, name, subject, '', 'html', '[]', html, app.now(), app.now());
+    db.run('INSERT INTO audit(brand_id, action, detail, ts) VALUES(?,?,?,?)', brand.id, 'template.imported', `${name}${source ? ' from ' + source : ''}`.slice(0, 500), app.now());
+    return { ok: true, id, name };
+  }, { public: true, limit: [60, 60e3], bodyLimit: 2 * 1024 * 1024 });
 
   // POST /api/v1/unsubscribe { email }  — for opt-outs that arrive some other way (a reply, a phone call).
   r.post('/api/v1/unsubscribe', ({ req, body }) => {

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Own Your Email settings</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="page">
+<main>
+  <h1>Connect Own Your Email</h1>
+  <p class="muted">In Own Your Email, open your brand's <b>Settings</b>, find <b>Connect your website</b>, press <b>New key</b> and paste it here. The key stays in this browser and only works for that brand.</p>
+  <label for="key">API key</label>
+  <input id="key" type="password" autocomplete="off" spellcheck="false">
+  <details>
+    <summary>Running your own copy?</summary>
+    <label for="base">Server address</label>
+    <input id="base" type="url" placeholder="https://ownyouremail.io">
+  </details>
+  <button id="save">Save and check</button>
+  <p id="out" role="status"></p>
+</main>
+<script type="module" src="options.js"></script>
+</body>
+</html>

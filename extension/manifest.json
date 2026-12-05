@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Own Your Email: Add People and Import Emails",
+  "short_name": "Own Your Email",
+  "version": "0.1.0",
+  "description": "Add the person on screen to your Own Your Email list, or bring an email over from Klaviyo, Mailchimp or any web version.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "host_permissions": ["https://ownyouremail.io/*"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "action": { "default_popup": "popup.html", "default_title": "Own Your Email" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "minimum_chrome_version": "116"
+}
