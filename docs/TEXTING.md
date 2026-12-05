@@ -34,10 +34,23 @@ Each person has two separate permissions: one for email, one for texts. A person
 
 Consent belongs to one number. If a person's number changes, the new number starts with no consent.
 
+### Reply YES to confirm
+
+Anyone can type anyone's number into a sign-up form, so a number that comes from a form or the site API is not opted in straight away. It gets one text:
+
+> Acme: Reply YES to get our marketing texts. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.
+
+Until they reply YES (or START), their text status is **Asked by text, waiting for YES** and they get no marketing texts. An automation text waits up to a day for the answer, then is dropped. Text campaigns leave them out.
+
+- One question per number per day, and at most 60 an hour per brand, so a form cannot be used to flood a phone or run up your texting bill.
+- Only numbers in your brand's home country are asked. A number from abroad is saved without text consent.
+- Imports and **They agreed…** on a person's page skip the question: you are vouching that you have their written agreement.
+- Your own site can skip it with `sms_confirmed: true` if it already confirmed the number itself.
+
 ## Opt-outs
 
 - A reply of STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, OPTOUT or REVOKE opts the person out of all texts from that brand, and cancels any that are waiting.
-- START, UNSTOP, YES or SUBSCRIBE opts them back in, but only if they had opted out. Nobody else can undo a STOP: not a form, not an import, not you.
+- START, UNSTOP, YES or SUBSCRIBE opts them back in, but only if they had opted out, and answers the reply-YES question above. Nobody else can undo a STOP: not a form, not an import, not you.
 - If a carrier refuses a number (opted out at the carrier, a landline, not a real number), the app opts it out so it is never tried again.
 - Opting out of texts does not unsubscribe someone from email, or the reverse.
 - Twilio answers HELP itself.

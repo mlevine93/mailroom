@@ -1,8 +1,8 @@
 // People, lists, events and consent. Every function is scoped to one brand.
 import { rand } from './crypto.js';
 import { parse } from './db.js';
-import { triggerFlows, flowChannels, canReceive } from './flows.js';
-import { normPhone } from './sms.js';
+import { triggerFlows, flowChannels, canReceive, isMarketing } from './flows.js';
+import { normPhone, homeNumber } from './sms.js';
 
 export const normEmail = (e) => String(e || '').trim().toLowerCase();
 export const validEmail = (e) => e.length <= 254 && /^[^\s@<>(),;:"\\]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(e);
@@ -29,9 +29,13 @@ export const isSuppressed = (app, brandId, email) => !!app.db.get('SELECT 1 AS x
 // resubscribe: true only when the person themself opted back in.
 // Work out the phone number and text-message consent to store. Consent belongs to one number: a new number starts without it.
 // sms_consent: true means the person asked for texts just now, on a form that said so.
+// sms_confirm: true when the number came from a stranger-facing place (a sign-up form, the site API). Anyone can type
+// anyone's number there, so the person is only asked ('pending') until they reply YES to the text that asks them.
+// How long an automation text waits for someone to reply YES before it is dropped.
+export const SMS_CONFIRM_WAIT = 86400e3;
 export const smsOptedOut = (app, brandId, phone) => !!phone && !!app.db.get('SELECT 1 AS x FROM sms_optouts WHERE brand_id = ? AND phone = ?', brandId, phone);
 
-function smsState(app, brandId, existing, data, { sms_consent = false, sms_source = '', country = '1', now }) {
+function smsState(app, brandId, existing, data, { sms_consent = false, sms_confirm = false, sms_source = '', country = '1', now }) {
   const given = data.phone != null && String(data.phone).trim() !== '';
   const phone = given ? normPhone(data.phone, country) : existing?.phone || '';
   if (given && !phone) throw Object.assign(new Error('That mobile number does not look right. Use the full number with area code.'), { status: 400 });
@@ -39,19 +43,23 @@ function smsState(app, brandId, existing, data, { sms_consent = false, sms_sourc
   let src = existing?.sms_consent_source || ''; let at = existing?.sms_consent_at ?? null;
   if (existing && phone !== existing.phone) { status = 'none'; src = ''; at = null; }
   // Agreement names one number, so it only counts when that number came with it; it never attaches to a number already on file.
-  if (sms_consent && given && phone && status === 'none') { status = 'subscribed'; src = String(sms_source || 'api').slice(0, 200); at = now; }
+  // A number that must confirm by text gets the question only at home: texts abroad are where paid-text fraud lives.
+  const askable = !sms_confirm || homeNumber(phone, country);
+  if (sms_consent && given && phone && askable && (status === 'none' || (status === 'pending' && !sms_confirm))) {
+    status = sms_confirm ? 'pending' : 'subscribed'; src = String(sms_source || 'api').slice(0, 200); at = now;
+  }
   // A STOP from this number stands whoever's record it sits on. Only the person texting START undoes it, never a form or an import.
   if (smsOptedOut(app, brandId, phone)) { status = 'unsubscribed'; }
   return { phone, status, src, at };
 }
 
-export function upsertProfile(app, brandId, data, { consent = false, source = '', resubscribe = false, status = null, sms_consent = false, sms_source = '', country = '1' } = {}) {
+export function upsertProfile(app, brandId, data, { consent = false, source = '', resubscribe = false, status = null, sms_consent = false, sms_confirm = false, sms_source = '', country = '1' } = {}) {
   const email = normEmail(data.email);
   if (!validEmail(email)) throw Object.assign(new Error('That email address does not look right.'), { status: 400 });
   const now = app.now();
   const existing = app.db.get('SELECT * FROM profiles WHERE brand_id = ? AND email = ?', brandId, email);
   const suppressed = isSuppressed(app, brandId, email);
-  const sms = smsState(app, brandId, existing, data, { sms_consent, sms_source: sms_source || source, country, now });
+  const sms = smsState(app, brandId, existing, data, { sms_consent, sms_confirm, sms_source: sms_source || source, country, now });
   if (!existing) {
     let st = status || (consent ? 'subscribed' : 'none');
     if (suppressed && st === 'subscribed') st = 'none';
@@ -187,6 +195,25 @@ export function smsResubscribe(app, profile, source = 'replied START') {
   if (profile.sms_status !== 'unsubscribed' || !profile.phone) return false;
   app.db.run('DELETE FROM sms_optouts WHERE brand_id = ? AND phone = ?', profile.brand_id, profile.phone);
   app.db.run(`UPDATE profiles SET sms_status = 'subscribed', sms_consent_source = ?, sms_consent_at = ?, updated_at = ? WHERE id = ?`, source, app.now(), app.now(), profile.id);
+  return true;
+}
+// The person replied YES (or START) to the text asking them to confirm: now they get marketing texts.
+// Automation texts that were waiting for the answer go straight away.
+export function smsConfirm(app, profile) {
+  if (profile.sms_status !== 'pending' || !profile.phone) return false;
+  const now = app.now();
+  const r = app.db.run(`UPDATE profiles SET sms_status = 'subscribed', sms_consent_source = ?, sms_consent_at = ?, updated_at = ? WHERE id = ? AND sms_status = 'pending' AND phone = ?`,
+    `${profile.sms_consent_source || 'signed up'}, confirmed by text`.slice(0, 200), now, now, profile.id, profile.phone);
+  if (!Number(r.changes)) return false;
+  const flows = app.db.all('SELECT * FROM flows WHERE brand_id = ?', profile.brand_id).filter(isMarketing).map((f) => f.id);
+  if (flows.length) {
+    const held = `profile_id = ? AND channel = 'sms' AND kind = 'flow' AND status = 'queued' AND flow_id IN (${flows.map(() => '?').join(',')})`;
+    // Held longer than the day it waits: the YES came too late for it.
+    app.db.run(`UPDATE messages SET status = 'skipped', reason = 'did not reply YES to the confirmation text' WHERE ${held} AND created_at < ?`, profile.id, ...flows, now - SMS_CONFIRM_WAIT);
+    // Held for the answer (a hold is 15 minutes at a time): goes now. Later steps and retries keep their own time.
+    app.db.run(`UPDATE messages SET send_after = ? WHERE ${held} AND send_after > ? AND send_after <= ?`, now, profile.id, ...flows, now, now + 15 * 60e3);
+  }
+  trackEvent(app, profile.brand_id, profile.id, { name: 'Confirmed Texts', props: { phone: profile.phone } });
   return true;
 }
 // Remember that this number said STOP, whether or not anyone on file has it right now.

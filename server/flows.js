@@ -37,7 +37,7 @@ export function flowChannels(steps) {
   return set;
 }
 export const canReceive = (profile, channels) =>
-  (channels.has('email') && profile.status === 'subscribed') || (channels.has('sms') && profile.sms_status === 'subscribed' && !!profile.phone);
+  (channels.has('email') && profile.status === 'subscribed') || (channels.has('sms') && ['subscribed', 'pending'].includes(profile.sms_status) && !!profile.phone);
 
 // A per-email reply-to address: kept only when it looks like one address, so it can never add headers.
 export const cleanReplyTo = (v) => { const e = String(v || '').trim().toLowerCase().slice(0, 254); return /^[^\s@<>",;]+@[^\s@<>",;]+\.[a-z]{2,}$/.test(e) ? e : ''; };

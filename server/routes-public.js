@@ -5,10 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { managedOn, svixValid, seenBefore } from './managed.js';
 import { fail, sendHtml, sendJson } from './http.js';
-import { enqueue } from './sender.js';
+import { enqueue, askSmsConfirm } from './sender.js';
 import { parse } from './db.js';
 import { sha } from './crypto.js';
-import { upsertProfile, addToList, trackEvent, unsubscribe, resubscribe, suppress, smsUnsubscribe, smsResubscribe, profilesByPhone, smsOptOutNumber, normEmail } from './audience.js';
+import { upsertProfile, addToList, trackEvent, unsubscribe, resubscribe, suppress, smsUnsubscribe, smsResubscribe, smsConfirm, profilesByPhone, smsOptOutNumber, normEmail } from './audience.js';
 import { smsSettings, twilioSignatureOk, isStop, isStart, isHelp, normPhone, DEAD_NUMBER_CODES } from './sms.js';
 import { esc, themeOf } from './render.js';
 import { backupLinkMatches, sendNewestBackup, markBackupLinkUsed } from './backup.js';
@@ -53,8 +53,9 @@ export function publicRoutes(r, app) {
       const ids = listIds(brand, body.lists);
       const { profile, created } = upsertProfile(app, brand.id, body, {
         consent: body.consent === true, resubscribe: body.resubscribe === true, source: String(body.consent_source || 'api'),
-        sms_consent: body.sms_consent === true, sms_source: String(body.sms_consent_source || body.consent_source || 'api'), country: smsSettings(brand).country,
+        sms_consent: body.sms_consent === true, sms_confirm: body.sms_confirmed !== true, sms_source: String(body.sms_consent_source || body.consent_source || 'api'), country: smsSettings(brand).country,
       });
+      if (body.sms_consent === true && String(body.phone ?? '').trim()) askSmsConfirm(app, brand, profile);
       for (const id of ids) addToList(app, brand.id, id, profile.id, { source: 'api' });
       return { ok: true, created, id: profile.id, status: profile.status, sms_status: profile.sms_status };
     });
@@ -104,12 +105,19 @@ export function publicRoutes(r, app) {
         db.tx(() => {
           const brand = db.get('SELECT * FROM brands WHERE id = ?', f.brand_id);
           // A stranger can type anyone's email, so a form names only a new person and never renames someone already on file.
-          const named = db.get('SELECT 1 AS x FROM profiles WHERE brand_id = ? AND email = ?', f.brand_id, normEmail(body.email)) ? '' : body.first_name;
-          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: named }, {});
+          const known = !!db.get('SELECT 1 AS x FROM profiles WHERE brand_id = ? AND email = ?', f.brand_id, normEmail(body.email));
+          const named = known ? '' : body.first_name;
+          // A new person's number is kept, and if they ticked the box it is asked by text: the phone's owner answers for
+          // texts, the inbox's owner for email. Nobody's number on file is replaced from here.
+          const phone = cfg.ask_phone && !known ? String(body.phone || '').trim() : '';
+          const wantsTexts = !!phone && (body.sms_ok === 'on' || body.sms_ok === true);
+          const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: named, phone },
+            { sms_consent: wantsTexts, sms_confirm: true, sms_source: `form: ${f.name}`, country: smsSettings(brand).country });
+          if (wantsTexts) askSmsConfirm(app, brand, profile);
           // Already on this list: nothing to do. Subscribed but not on this list: they still confirm, or anyone could sign them up for it.
           if (db.get('SELECT 1 AS x FROM list_members WHERE list_id = ? AND profile_id = ?', f.list_id, profile.id)) return;
           if (['unsubscribed', 'bounced', 'complained'].includes(profile.status)) return; // they can use the link on the unsubscribe page
-          if (db.get(`SELECT 1 AS x FROM messages WHERE profile_id = ? AND kind = 'confirm' AND created_at > ?`, profile.id, app.now() - 3600e3)) return; // one confirmation email an hour at most
+          if (db.get(`SELECT 1 AS x FROM messages WHERE profile_id = ? AND kind = 'confirm' AND channel = 'email' AND created_at > ?`, profile.id, app.now() - 3600e3)) return; // one confirmation email an hour at most
           const link = `${app.cfg.publicUrl}/c/${profile.token}/${f.id}?s=${confirmSig(profile.id, f.id)}`;
           const t = themeOf(brand);
           enqueue(app, {
@@ -126,17 +134,20 @@ export function publicRoutes(r, app) {
       return null;
     }
     // The hidden "website" field is a trap for bots. Real people never fill it in.
+    // Worded the same whether or not the email was already on file, so the form never reveals who is on the list.
+    const askedYes = !!cfg.ask_phone && !!String(body.phone || '').trim() && (body.sms_ok === 'on' || body.sms_ok === true);
     if (!body.website) {
       try {
         db.tx(() => {
-          const brand = db.get('SELECT sms_settings FROM brands WHERE id = ?', f.brand_id);
+          const brand = db.get('SELECT * FROM brands WHERE id = ?', f.brand_id);
           // The mobile number and the "text me" tick box are both optional; texts need the box ticked.
           let phone = cfg.ask_phone ? String(body.phone || '').trim() : '';
           // Anyone can type any email here, so a form may add a number to a new person but never replace one already on file.
           const known = db.get('SELECT phone FROM profiles WHERE brand_id = ? AND email = ?', f.brand_id, normEmail(body.email));
           if (known) phone = '';
           const { profile } = upsertProfile(app, f.brand_id, { email: body.email, first_name: known ? '' : body.first_name, phone },
-            { consent: true, source: `form: ${f.name}`, sms_consent: !!phone && (body.sms_ok === 'on' || body.sms_ok === true), sms_source: `form: ${f.name}`, country: smsSettings(brand).country });
+            { consent: true, source: `form: ${f.name}`, sms_consent: !!phone && (body.sms_ok === 'on' || body.sms_ok === true), sms_confirm: true, sms_source: `form: ${f.name}`, country: smsSettings(brand).country });
+          if (!!phone && (body.sms_ok === 'on' || body.sms_ok === true)) askSmsConfirm(app, brand, profile);
           addToList(app, f.brand_id, f.list_id, profile.id, { source: `form: ${f.name}` });
         });
       } catch (e) {
@@ -144,7 +155,7 @@ export function publicRoutes(r, app) {
         throw e;
       }
     }
-    sendJson(res, 200, { ok: true, message: cfg.success || 'You are on the list.' }, CORS);
+    sendJson(res, 200, { ok: true, message: (cfg.success || 'You are on the list.') + (askedYes ? ' To get texts too, reply YES to the text we send you.' : '') }, CORS);
     return null;
   }, { public: true, limit: [12, 60e3] });
 
@@ -365,7 +376,8 @@ catch(x){err.textContent=x.message;err.style.display='block';b.disabled=false;}}
     db.tx(() => {
       if (fields.MessageSid && !Number(db.run('INSERT OR IGNORE INTO sms_inbound(brand_id, sid, ts) VALUES(?,?,?)', brand.id, fields.MessageSid.slice(0, 64), app.now()).changes)) return;
       if (stop) { smsOptOutNumber(app, brand.id, from); for (const p of people) smsUnsubscribe(app, p, 'replied STOP'); return; }
-      if (start) { db.run('DELETE FROM sms_optouts WHERE brand_id = ? AND phone = ?', brand.id, from); for (const p of people) smsResubscribe(app, p, 'replied START'); return; }
+      // START or YES: undoes a STOP, and answers the "reply YES" text sent after a sign-up.
+      if (start) { db.run('DELETE FROM sms_optouts WHERE brand_id = ? AND phone = ?', brand.id, from); for (const p of people) { smsResubscribe(app, p, 'replied START'); smsConfirm(app, p); } return; }
       // Twilio answers HELP itself (its built-in opt-out handling), so replying here would send the person two messages.
       if (help) return;
       for (const p of people) trackEvent(app, brand.id, p.id, { name: 'Replied by Text', props: { text: text.slice(0, 500) }, dedupe_key: key(p) });

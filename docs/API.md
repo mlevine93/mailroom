@@ -27,6 +27,7 @@ Adds or updates a person.
 | `phone` | text | Mobile number. A 10-digit number is read as the brand's home country |
 | `sms_consent` | `true` | They gave written agreement to marketing texts at this number just now |
 | `sms_consent_source` | text | Where they agreed to texts |
+| `sms_confirmed` | `true` | Only if your site already confirmed this number itself (for example with its own reply-YES text). Without it, Own Your Email texts the number once asking for a YES, and `sms_status` is `pending` until the reply arrives |
 
 Answer: `{ "ok": true, "created": true, "id": 12, "status": "subscribed", "sms_status": "none" }`
 

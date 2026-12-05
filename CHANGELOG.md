@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 (2026-12-04)
+
+**Reply YES before texts start**
+- Someone who ticks "text me" on a sign-up form, or is sent through the site API, gets one text asking them to reply YES. Marketing texts start only after the YES arrives. Anyone can type anyone's number into a form, and this keeps texts going only to the person who owns the phone.
+- A welcome text in an automation waits up to a day for the YES and goes the moment it arrives; without one it is dropped.
+- One question per number per day and 60 an hour per brand. Only numbers in the brand's home country are asked.
+- Imports, "They agreed…" on a person's page, and site API calls with `sms_confirmed: true` skip the question.
+- A person's page shows "Asked by text, waiting for YES" while the answer is outstanding. A "Confirmed Texts" event is recorded when it arrives.
+
 ## 0.6.0 (2026-12-04)
 
 **Bounce and spam circuit breaker**

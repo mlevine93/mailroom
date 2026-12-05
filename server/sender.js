@@ -4,8 +4,8 @@ import { rand } from './crypto.js';
 import { parse } from './db.js';
 import { buildEmail, applyTracking, contextFor } from './render.js';
 import { findStep, isMarketing } from './flows.js';
-import { isSuppressed, suppress, trackEvent, smsUnsubscribe, smsOptedOut } from './audience.js';
-import { SMS_PROVIDERS, renderSms, quietUntil, smsSettings, normPhone, DEAD_NUMBER_CODES } from './sms.js';
+import { isSuppressed, suppress, trackEvent, smsUnsubscribe, smsOptedOut, SMS_CONFIRM_WAIT } from './audience.js';
+import { SMS_PROVIDERS, renderSms, quietUntil, smsSettings, normPhone, DEAD_NUMBER_CODES, smsConfirmText } from './sms.js';
 import { sendResend } from './providers/resend.js';
 import { sendSmtp } from './providers/smtp.js';
 import { managedBlock, managedSendConfig } from './managed.js';
@@ -121,6 +121,12 @@ function prepareSms(app, msg, brand) {
     return { action: ready ? 'send' : 'dry', sms: true, brand, to: msg.to_phone, text: msg.text, subject: preview(msg.text) };
   }
   const profile = msg.profile_id ? db.get('SELECT * FROM profiles WHERE id = ?', msg.profile_id) : null;
+  if (msg.kind === 'confirm') {
+    // "Reply YES": the person just asked for it, so it goes at any hour, but only while the question still stands.
+    if (smsOptedOut(app, brand.id, msg.to_phone)) return { action: 'skip', reason: 'this number texted STOP, so nothing is sent to it' };
+    if (!profile || profile.sms_status !== 'pending' || profile.phone !== msg.to_phone) return { action: 'skip', reason: 'no longer waiting for a YES from this number' };
+    return { action: ready && brand.live ? 'send' : 'dry', sms: true, brand, profile, to: msg.to_phone, text: msg.text, subject: preview(msg.text) };
+  }
   if (!profile) return { action: 'skip', reason: 'person was deleted' };
   const src = contentFor(app, msg);
   if (!src) return { action: 'skip', reason: 'the text was removed before it could send' };
@@ -133,7 +139,10 @@ function prepareSms(app, msg, brand) {
   }
   if (!profile.phone) return { action: 'skip', reason: 'no mobile number on file' };
   if (profile.sms_status === 'unsubscribed' || smsOptedOut(app, brand.id, profile.phone)) return { action: 'skip', reason: 'opted out of texts' };
-  if (src.marketing && profile.sms_status !== 'subscribed') return { action: 'skip', reason: 'no consent for marketing texts on record' };
+  // An automation text for someone who has been asked to reply YES waits a day for the answer.
+  if (src.marketing && src.flow && profile.sms_status === 'pending' && app.now() - msg.created_at < SMS_CONFIRM_WAIT) return { action: 'hold', until: app.now() + 15 * 60e3 };
+  if (src.marketing && src.flow && profile.sms_status === 'subscribed' && Number(profile.sms_consent_at) > msg.created_at + SMS_CONFIRM_WAIT) return { action: 'skip', reason: 'did not reply YES to the confirmation text' };
+  if (src.marketing && profile.sms_status !== 'subscribed') return { action: 'skip', reason: profile.sms_status === 'pending' ? 'did not reply YES to the confirmation text' : 'no consent for marketing texts on record' };
   // Checked again here, because two people on file can come to share a number after the campaign was queued.
   if (src.campaign && db.get(`SELECT 1 AS x FROM messages WHERE campaign_id = ? AND channel = 'sms' AND to_phone = ? AND id != ? AND status IN ('sent','sending','dry')`, src.campaign.id, profile.phone, msg.id)) return { action: 'skip', reason: 'this number already got this text' };
   const body = src.campaign ? src.campaign.sms_body : src.content.body;
@@ -145,6 +154,24 @@ function prepareSms(app, msg, brand) {
   // Marketing texts only go out during the brand's daytime window. One that comes due at night waits for morning.
   if (live && src.marketing) { const until = quietUntil(brand, app.now()); if (until) return { action: 'hold', until }; }
   return { action: live ? 'send' : 'dry', sms: true, brand, profile, to: profile.phone, text, subject: preview(text) };
+}
+
+const SMS_CONFIRMS_PER_HOUR = 60;
+// Someone asked for texts on a form or through the site API: one text asks them to reply YES, and nothing else is sent
+// until they do. At most one a day per number, and a cap per brand, so nobody can use a form to flood a phone or run
+// up the brand's texting bill. True when a question is on its way or already went to this number today.
+export function askSmsConfirm(app, brand, profile) {
+  if (profile.sms_status !== 'pending' || !profile.phone) return false;
+  const now = app.now();
+  const sent = (where, ...args) => app.db.get(`SELECT COUNT(*) AS n FROM messages WHERE brand_id = ? AND channel = 'sms' AND kind = 'confirm' AND ${where}`, brand.id, ...args).n;
+  // Already on its way, or went out in the last day. A test-mode one never reached the phone, so it does not count.
+  if (sent(`to_phone = ? AND (status IN ('queued', 'sending') OR (status = 'sent' AND sent_at > ?))`, profile.phone, now - 86400e3)) return true;
+  if (sent('created_at > ?', now - 3600e3) >= SMS_CONFIRMS_PER_HOUR) {
+    // Too many this hour: no question goes, so nothing is left waiting for an answer that cannot come.
+    app.db.run(`UPDATE profiles SET sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ? AND sms_status = 'pending'`, profile.id);
+    return false;
+  }
+  return !!enqueue(app, { brand_id: brand.id, profile_id: profile.id, kind: 'confirm', channel: 'sms', to_email: profile.email, to_phone: profile.phone, text: smsConfirmText(brand) });
 }
 
 // One slow mail server must not hold up every brand: give up on a send after 90 seconds. It may still have gone out, so it is not retried.

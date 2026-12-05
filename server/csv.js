@@ -87,7 +87,7 @@ export function importPeople(app, brandId, csv, options = {}) {
         if (SMS_OUT.test(sw)) {
           const person = app.db.get('SELECT * FROM profiles WHERE brand_id = ? AND email = ?', brandId, email);
           if (SMS_STOP.test(sw) && pi >= 0) smsOptOutNumber(app, brandId, normPhone(row[pi], options.country), 'imported');
-          if (person?.sms_status === 'subscribed') { if (SMS_STOP.test(sw)) smsUnsubscribe(app, person, 'imported as opted out'); else app.db.run(`UPDATE profiles SET sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ?`, person.id); }
+          if (['subscribed', 'pending'].includes(person?.sms_status)) { if (SMS_STOP.test(sw)) smsUnsubscribe(app, person, 'imported as opted out'); else app.db.run(`UPDATE profiles SET sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ?`, person.id); }
         }
         result.duplicates++; continue;
       }
@@ -118,7 +118,7 @@ export function importPeople(app, brandId, csv, options = {}) {
       // A row that says this number opted out is an opt-out, including for someone already on file.
       if (smsStop) { if (data.phone) smsOptOutNumber(app, brandId, normPhone(data.phone, options.country), 'imported'); if (profile.phone) smsUnsubscribe(app, profile, 'imported as opted out'); }
       // "no" means they have not agreed: an agreement already on file ends, without the permanence of a STOP.
-      else if (smsNo && profile.sms_status === 'subscribed') app.db.run(`UPDATE profiles SET sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ?`, profile.id);
+      else if (smsNo && ['subscribed', 'pending'].includes(profile.sms_status)) app.db.run(`UPDATE profiles SET sms_status = 'none', sms_consent_source = '', sms_consent_at = NULL WHERE id = ?`, profile.id);
       created ? result.created++ : result.updated++;
       if (fileStatus === 'blocked') { suppress(app, brandId, email, 'imported'); result.blocked++; }
       if (options.list_id && addToList(app, brandId, Number(options.list_id), profile.id, { source, trigger: !!options.trigger_flows })) result.added_to_list++;

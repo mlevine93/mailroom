@@ -49,6 +49,19 @@ export function renderSms(brand, body, ctx, { marketing = true } = {}) {
   return text.slice(0, 1600);
 }
 
+// Is this a number in the brand's home country? +1 is shared by the US, Canada and many Caribbean islands, whose
+// numbers are a favourite of paid-text fraud, so those area codes do not count as home.
+const NANP_ABROAD = new Set(['242', '246', '264', '268', '284', '345', '441', '473', '649', '658', '664', '721', '758', '767', '784', '809', '829', '849', '868', '869', '876']);
+export function homeNumber(phone, country = '1') {
+  const p = String(phone || '');
+  if (!p.startsWith('+' + country)) return false;
+  return country !== '1' || !NANP_ABROAD.has(p.slice(2, 5));
+}
+
+// The one text a person gets after asking for texts on a form, before anything else is sent.
+export const smsConfirmText = (brand) =>
+  `${String(brand.name || '').trim() || 'Hi'}: Reply YES to get our marketing texts. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.`;
+
 export const SMS_DEFAULTS = { timezone: 'America/New_York', start: 9, end: 20, country: '1', rate_per_min: 30 };
 export function smsSettings(brand) {
   const s = typeof brand?.sms_settings === 'string' ? parse(brand.sms_settings, {}) : brand?.sms_settings || {};

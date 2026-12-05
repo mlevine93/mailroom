@@ -64,7 +64,7 @@ function addPersonDialog(lists) {
   });
 }
 
-const smsPill = (p) => (p.sms_status === 'subscribed' ? pill('subscribed', 'Agreed to texts') : p.sms_status === 'unsubscribed' ? pill('unsubscribed', 'Opted out of texts') : pill('none', 'No text consent'));
+const smsPill = (p) => (p.sms_status === 'subscribed' ? pill('subscribed', 'Agreed to texts') : p.sms_status === 'unsubscribed' ? pill('unsubscribed', 'Opted out of texts') : p.sms_status === 'pending' ? pill('none', 'Asked by text, waiting for YES') : pill('none', 'No text consent'));
 
 export async function peoplePage() {
   const { lists, segments } = await api('GET', B('/lists'));
@@ -149,9 +149,9 @@ export async function profilePage(id) {
           h('dl', { class: 'kv' }, h('dt', {}, 'Added'), h('dd', {}, when(p.created_at)),
             h('dt', {}, 'Email consent'), h('dd', {}, p.consent_at ? `${day(p.consent_at)} · ${p.consent_source || 'source not recorded'}` : 'None on record'),
             h('dt', {}, 'Mobile'), h('dd', {}, p.phone || 'None on file'),
-            p.phone ? [h('dt', {}, 'Texts'), h('dd', {}, smsPill(p), p.sms_consent_at && p.sms_status === 'subscribed' ? ` ${day(p.sms_consent_at)} · ${p.sms_consent_source || 'source not recorded'}` : '', ' ',
+            p.phone ? [h('dt', {}, 'Texts'), h('dd', {}, smsPill(p), p.sms_consent_at && ['subscribed', 'pending'].includes(p.sms_status) ? ` ${day(p.sms_consent_at)} · ${p.sms_consent_source || 'source not recorded'}` : '', ' ',
               p.sms_status === 'subscribed' ? h('button', { class: 'btn ghost small', onclick: patch({ sms_status: 'unsubscribed' }, 'Opted out of texts.') }, 'Opt out')
-                : p.sms_status === 'none' ? h('button', { class: 'btn ghost small', onclick: act(async () => { if (await confirmBox('Mark as agreed to texts?', `Only do this if this person gave you written agreement to get marketing texts from this brand at ${p.phone}. It is recorded as confirmed by you.`, { label: 'They agreed, opt them in' })) await patch({ sms_status: 'subscribed', sms_phone: p.phone }, 'Opted in to texts.')(); }) }, 'They agreed…')
+                : ['none', 'pending'].includes(p.sms_status) ? h('button', { class: 'btn ghost small', onclick: act(async () => { if (await confirmBox('Mark as agreed to texts?', `Only do this if this person gave you written agreement to get marketing texts from this brand at ${p.phone}. It is recorded as confirmed by you.`, { label: 'They agreed, opt them in' })) await patch({ sms_status: 'subscribed', sms_phone: p.phone }, 'Opted in to texts.')(); }) }, 'They agreed…')
                   : h('small', {}, 'Only they can opt back in, by texting START.'))] : null,
             props.map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]))),
         h('div', { class: 'card' }, h('h2', {}, 'Lists'),
